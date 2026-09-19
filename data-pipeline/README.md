@@ -32,8 +32,8 @@ All commands below are run from this `data-pipeline/` directory.
 
 AutoMend is a self-healing MLOps platform, "Zapier for MLOps," that autonomously remediates production ML incidents through event-driven workflows. The end-to-end MLOps data pipeline processes and prepares data for two distinct machine learning models:
 
-- **Track A (Trigger Engine)**: A BERT-based classifier for anomaly detection
-- **Track B (Generative Architect)**: A fine-tuned Llama-3 agent for infrastructure remediation
+- **Track A (Trigger Engine)**: A RoBERTa-based classifier for anomaly detection
+- **Track B (Generative Architect)**: A fine-tuned Qwen2.5 agent for infrastructure remediation
 
 The pipeline transforms raw data from 6 different sources into standardized "Golden Formats" ready for model training.
 
@@ -113,7 +113,7 @@ Each DAG's `acquire_data` task is **self-contained**: if raw data is missing, it
 
 ### Track A: Trigger Engine (Anomaly Classification)
 
-**Target Model**: BERT-based Sequence Classifier (LogBERT)
+**Target Model**: `roberta-base` sequence classifier — see [`model-training/track_a_classifier`](../model-training/track_a_classifier)
 
 | Label | Class | Description | Source |
 |-------|-------|-------------|--------|
@@ -140,7 +140,7 @@ Each DAG's `acquire_data` task is **self-contained**: if raw data is missing, it
 
 ### Track B: Generative Architect (Workflow Agent)
 
-**Target Model**: Fine-Tuned Llama-3-8B (Instruction Tuned)
+**Target Model**: `Qwen2.5-1.5B-Instruct`, QLoRA fine-tuned — see [`model-training/track_b_architect`](../model-training/track_b_architect)
 
 **Output Format (Format B - ChatML)**: JSONL with ChatML message structure
 
