@@ -1,0 +1,82 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #0D0F1A;
+  color: #F4F5F8;
+  font-family: 'DM Sans', sans-serif;
+}
+
+.grid-bg {
+  background-image:
+    linear-gradient(rgba(107, 127, 232, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(107, 127, 232, 0.04) 1px, transparent 1px);
+  background-size: 40px 40px;
+  background-color: #0D0F1A;
+}
+
+/* Indigo to saffron — hero / pitch deck cover */
+.hero-gradient {
+  background:
+    radial-gradient(ellipse 80% 60% at 50% -10%, rgba(26, 27, 75, 0.8) 0%, transparent 60%),
+    radial-gradient(ellipse 60% 50% at 90% 20%, rgba(232, 147, 90, 0.12) 0%, transparent 50%),
+    radial-gradient(ellipse 40% 40% at 10% 80%, rgba(107, 127, 232, 0.08) 0%, transparent 50%);
+}
+
+/* Saffron to periwinkle gradient text */
+.gradient-text {
+  background: linear-gradient(135deg, #E8935A 0%, #F4B97A 50%, #6B7FE8 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+/* Card status borders */
+.card-active { border-top: 2px solid #4ADE80; }
+.card-paused { border-top: 2px solid #E8935A; }
+.card-draft  { border-top: 2px solid #2A3248; }
+
+/* Glass nav */
+.glass {
+  background: rgba(13, 15, 26, 0.92);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+.float { animation: float 4s ease-in-out infinite; }
+
+/* ReactFlow */
+.react-flow__background { background: #0D0F1A; }
+.react-flow__edge-path { stroke: #E8935A; stroke-width: 2; }
+.react-flow__handle {
+  background: #E8935A !important;
+  border: 2px solid #0D0F1A !important;
+  width: 10px !important;
+  height: 10px !important;
+}
+.react-flow__controls {
+  background: #1A1F2E;
+  border: 1px solid #2A3248;
+  border-radius: 8px;
+}
+.react-flow__controls-button {
+  background: #1A1F2E;
+  border-bottom: 1px solid #2A3248;
+  color: #6B7588;
+}
+.react-flow__controls-button:hover { background: #2A3248; color: #F4F5F8; }
+.react-flow__minimap { background: #1A1F2E !important; border: 1px solid #2A3248; border-radius: 8px; }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: #0D0F1A; }
+::-webkit-scrollbar-thumb { background: #2A3248; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #E8935A; }

@@ -1,0 +1,39 @@
+# Applies to the frontend image build, whose context is this directory
+# (see infra/dockerfiles/Dockerfile.frontend).
+
+# Node / Next.js build artifacts — rebuilt inside the image
+node_modules
+.next
+out
+
+# TypeScript incremental build cache
+tsconfig.tsbuildinfo
+
+# Version control
+.git
+.gitignore
+.gitattributes
+
+# Editor / OS clutter
+.vscode
+.idea
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Docs
+*.md
+
+# Environment files — secrets don't belong in images
+.env
+.env.local
+.env.*.local
+
+# Test output
+coverage
+.coverage
+
+# Logs
+*.log
+npm-debug.log*

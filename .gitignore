@@ -1,0 +1,175 @@
+# ---------------------------------------------------------------------------
+# Secrets — never commit these. See .env.example for the documented keys.
+# ---------------------------------------------------------------------------
+.env
+.env.local
+.env.*.local
+**/.env
+!**/.env.example
+*-key.json
+*_key.json
+service-account*.json
+credentials.json
+*.pem
+*.p12
+*.pfx
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+parts/
+sdist/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+*.manifest
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Virtualenvs
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Test / coverage / type-check caches
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+*.cover
+*.py,cover
+.cache
+.hypothesis/
+.pytest_cache/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyre/
+.ruff_cache/
+nosetests.xml
+
+# Notebooks
+.ipynb_checkpoints/
+profile_default/
+ipython_config.py
+
+# ---------------------------------------------------------------------------
+# Node / Next.js (frontend/)
+# ---------------------------------------------------------------------------
+node_modules/
+.next/
+out/
+tsconfig.tsbuildinfo
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+
+# ---------------------------------------------------------------------------
+# Data — versioned with DVC, not Git. See data-pipeline/README.md.
+# ---------------------------------------------------------------------------
+data-pipeline/data/
+data-pipeline/src/dataset_*/data/
+*.parquet
+*.jsonl
+*.csv
+
+# Exceptions: small, committed sample artifacts that make the training
+# pipelines runnable without first re-running the whole Airflow stack.
+!model-training/track_b_architect/data/splits/*.jsonl
+!model-training/track_a_classifier/track_A_combined.parquet
+
+# DVC local cache + dev remote
+.dvc/cache/
+.dvc/tmp/
+.dvc/.lock
+/dvc_storage/
+
+# ---------------------------------------------------------------------------
+# Airflow (data-pipeline/)
+# ---------------------------------------------------------------------------
+logs/
+airflow.db
+airflow.cfg
+webserver_config.py
+airflow-webserver.pid
+standalone_admin_password.txt
+
+# SQLite runtime databases
+*.db
+*.sqlite
+*.sqlite3
+
+# ---------------------------------------------------------------------------
+# ML experiment tracking + model artifacts
+# ---------------------------------------------------------------------------
+mlruns/
+wandb/
+outputs/
+checkpoints/
+*.pt
+*.bin
+*.safetensors
+*.gguf
+
+# Model weights are pulled at runtime from GCS / HuggingFace, never committed.
+inference/ClassifierModel/classifierModelAPI/models/*
+!inference/ClassifierModel/classifierModelAPI/models/.gitkeep
+inference/GeneratorModel/models/*
+!inference/GeneratorModel/models/.gitkeep
+
+# ---------------------------------------------------------------------------
+# Terraform — state lives in GCS. .terraform.lock.hcl IS committed (pins
+# provider hashes) and is deliberately not matched below.
+# ---------------------------------------------------------------------------
+**/.terraform/
+**/terraform.tfvars
+**/terraform.tfvars.json
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfplan
+**/crash.log
+**/crash.*.log
+
+# ---------------------------------------------------------------------------
+# Great Expectations
+# ---------------------------------------------------------------------------
+great_expectations/
+gx/
+.great_expectations/
+uncommitted/
+
+# ---------------------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ---------------------------------------------------------------------------
+# Misc
+# ---------------------------------------------------------------------------
+*.log
+*.tar
+.claude/
+CLAUDE.md

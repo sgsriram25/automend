@@ -1,0 +1,267 @@
+name: build-and-deploy
+
+# Triggers:
+#   - push to main  → build + push all 4 images + helm upgrade
+#   - PR to main    → build (no push) + helm template + chart tests
+#   - manual        → same as push (useful for first deploy / re-deploys)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Auth happens via Workload Identity Federation — no SA keys. Requires the
+# Terraform stack in infra/terraform/ to be applied with var.github_repository
+# = "OWNER/REPO" set to THIS repo. The two values below are the Terraform
+# outputs: `workload_identity_provider` + `ci_service_account_email`.
+# Set them as repo-level GitHub secrets (Settings → Secrets → Actions):
+#   WIF_PROVIDER   — full resource name of the provider
+#                    e.g. projects/NNN/locations/global/workloadIdentityPools/automend-gh-dev/providers/github
+#   WIF_SA_EMAIL   — e.g. automend-ci@PROJECT.iam.gserviceaccount.com
+#   GCP_PROJECT_ID — e.g. automend-demo-2026
+#   GKE_CLUSTER    — e.g. automend-dev
+#   GKE_LOCATION   — e.g. us-central1
+#   AR_REPO_URL    — e.g. us-central1-docker.pkg.dev/PROJECT/automend
+#   MODELS_BUCKET  — (optional) GCS bucket holding classifier + architect weights.
+#                    From `terraform output -raw models_bucket_name`.
+#                    If unset, pods start without the model-fetch initContainer.
+#   APP_SA_EMAIL   — (optional) GCP app SA email for Workload Identity.
+#                    From `terraform output -raw app_service_account_email`.
+#                    Required if MODELS_BUCKET is set; otherwise initContainer
+#                    hits 403 trying to gcloud-storage-cp.
+
+permissions:
+  contents: read
+  id-token: write   # required for WIF OIDC token minting
+
+env:
+  PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  CLUSTER: ${{ secrets.GKE_CLUSTER }}
+  LOCATION: ${{ secrets.GKE_LOCATION }}
+  REGISTRY: ${{ secrets.AR_REPO_URL }}
+
+jobs:
+  # =========================================================================
+  # Build + push. Runs on push-to-main and manual dispatch.
+  # Skipped on PR (see `if`).
+  # =========================================================================
+  build-and-push:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            dockerfile: infra/dockerfiles/Dockerfile.api
+            context: backend
+          - image: worker
+            dockerfile: infra/dockerfiles/Dockerfile.worker
+            context: backend
+          - image: temporal-worker
+            dockerfile: infra/dockerfiles/Dockerfile.temporal-worker
+            context: backend
+          - image: frontend
+            dockerfile: infra/dockerfiles/Dockerfile.frontend
+            context: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: auth
+        name: Authenticate to GCP via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
+          service_account: ${{ secrets.WIF_SA_EMAIL }}
+
+      - name: Configure Docker to push to Artifact Registry
+        run: gcloud auth configure-docker "${LOCATION}-docker.pkg.dev" --quiet
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build + push ${{ matrix.image }}
+        uses: docker/build-push-action@v5
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/automend/${{ matrix.image }}:${{ github.sha }}
+            ${{ env.REGISTRY }}/automend/${{ matrix.image }}:latest
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/automend/${{ matrix.image }}:buildcache
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/automend/${{ matrix.image }}:buildcache,mode=max
+
+  # =========================================================================
+  # Deploy (helm upgrade). Only on push-to-main / workflow_dispatch.
+  # Depends on build-and-push so all images land before the upgrade fires.
+  # =========================================================================
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build-and-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: auth
+        name: Authenticate to GCP via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
+          service_account: ${{ secrets.WIF_SA_EMAIL }}
+
+      - name: Set up gcloud + gke-gcloud-auth-plugin
+        # google-github-actions/setup-gcloud handles whatever flavor of
+        # gcloud is pre-installed on the runner (apt-managed, bundled, etc.)
+        # and makes `install_components` work uniformly.
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: gke-gcloud-auth-plugin
+
+      - name: Allow this runner's IP on the cluster master
+        # The GKE master is public but guarded by master_authorized_networks.
+        # GitHub runner IPs rotate, so we append this runner's public IP to
+        # the list for the duration of this job, then remove it in the
+        # `always()` cleanup step below.
+        id: auth_master
+        run: |
+          RUNNER_IP=$(curl -s https://api.ipify.org)
+          echo "runner_ip=$RUNNER_IP" >> $GITHUB_OUTPUT
+          EXISTING=$(gcloud container clusters describe "$CLUSTER" \
+            --region "$LOCATION" --project "$PROJECT_ID" \
+            --format='value(masterAuthorizedNetworksConfig.cidrBlocks.cidrBlock.list())')
+          NEW_LIST="${EXISTING:+$EXISTING,}${RUNNER_IP}/32"
+          echo "Updating authorized networks to: $NEW_LIST"
+          gcloud container clusters update "$CLUSTER" \
+            --region "$LOCATION" --project "$PROJECT_ID" \
+            --enable-master-authorized-networks \
+            --master-authorized-networks="$NEW_LIST"
+          # GKE needs ~30s to propagate the change.
+          sleep 30
+
+      - name: Get GKE credentials
+        run: gcloud container clusters get-credentials "$CLUSTER" --region "$LOCATION" --project "$PROJECT_ID"
+
+      - name: Install helm
+        uses: azure/setup-helm@v4
+        with:
+          version: "v3.15.0"
+
+      # values-gcp.yaml lands in Task 12.6. Until then, wire the workflow to
+      # values-gcp-quick.yaml (demo-grade) so the pipeline is end-to-end
+      # testable before 12.6 ships. Swap the filename when 12.6 merges.
+      - name: Helm upgrade AutoMend
+        env:
+          # Empty-string defaults mean the model-fetch initContainer is
+          # skipped via the chart's `if and $cfg.enabled $cfg.bucket` gate —
+          # pods come up on the regex-stub / Gemini path as before.
+          MODELS_BUCKET: ${{ secrets.MODELS_BUCKET }}
+          APP_SA_EMAIL: ${{ secrets.APP_SA_EMAIL }}
+        run: |
+          helm upgrade --install automend ./infra/helm/automend \
+            --namespace automend --create-namespace \
+            --values ./infra/helm/automend/values-gcp-quick.yaml \
+            --set global.imageRegistry="${REGISTRY}" \
+            --set global.imageTag="${{ github.sha }}" \
+            --set "modelStorage.bucket=${MODELS_BUCKET}" \
+            --set "serviceAccount.annotations.iam\.gke\.io/gcp-service-account=${APP_SA_EMAIL}" \
+            --reuse-values \
+            --wait --timeout 10m
+
+      - name: Remove runner IP from cluster master (always)
+        if: always()
+        continue-on-error: true
+        run: |
+          RUNNER_IP="${{ steps.auth_master.outputs.runner_ip }}"
+          if [ -z "$RUNNER_IP" ]; then
+            echo "No runner_ip captured (auth step didn't run) — skip cleanup"
+            exit 0
+          fi
+          EXISTING=$(gcloud container clusters describe "$CLUSTER" \
+            --region "$LOCATION" --project "$PROJECT_ID" \
+            --format='value(masterAuthorizedNetworksConfig.cidrBlocks.cidrBlock.list())')
+          # Drop the runner's entry (handles start/middle/end of the list).
+          PRUNED=$(echo "$EXISTING" | tr ',' '\n' | grep -v "^${RUNNER_IP}/32$" | paste -sd ',')
+          if [ -z "$PRUNED" ]; then
+            # Can't have empty list while enabled — disable entirely.
+            gcloud container clusters update "$CLUSTER" \
+              --region "$LOCATION" --project "$PROJECT_ID" \
+              --no-enable-master-authorized-networks
+          else
+            # gcloud requires both flags together when mutating the list.
+            gcloud container clusters update "$CLUSTER" \
+              --region "$LOCATION" --project "$PROJECT_ID" \
+              --enable-master-authorized-networks \
+              --master-authorized-networks="$PRUNED"
+          fi
+          echo "Removed $RUNNER_IP/32 — remaining: ${PRUNED:-(disabled)}"
+
+  # =========================================================================
+  # PR validation. No push, no deploy — just prove the images build and the
+  # chart renders cleanly.
+  # =========================================================================
+  pr-validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build api image (no push)
+        uses: docker/build-push-action@v5
+        with:
+          context: backend
+          file: infra/dockerfiles/Dockerfile.api
+          push: false
+
+      - name: Build worker image (no push)
+        uses: docker/build-push-action@v5
+        with:
+          context: backend
+          file: infra/dockerfiles/Dockerfile.worker
+          push: false
+
+      - name: Build temporal-worker image (no push)
+        uses: docker/build-push-action@v5
+        with:
+          context: backend
+          file: infra/dockerfiles/Dockerfile.temporal-worker
+          push: false
+
+      - name: Build frontend image (no push)
+        uses: docker/build-push-action@v5
+        with:
+          context: frontend
+          file: infra/dockerfiles/Dockerfile.frontend
+          push: false
+
+      - name: Install helm
+        uses: azure/setup-helm@v4
+        with:
+          version: "v3.15.0"
+
+      - name: helm lint
+        run: helm lint ./infra/helm/automend
+
+      - name: helm template (values-local)
+        run: helm template automend ./infra/helm/automend -f ./infra/helm/automend/values-local.yaml > /dev/null
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test deps
+        run: pip install pytest pyyaml
+
+      - name: Chart tests
+        run: pytest infra/helm/tests/ -v

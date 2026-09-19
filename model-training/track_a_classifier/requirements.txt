@@ -1,0 +1,32 @@
+# Track A — RoBERTa anomaly classifier (Trigger Engine)
+#
+# Install:
+#   python -m venv .venv && . .venv/bin/activate   # Windows: .venv\Scripts\activate
+#   pip install -r requirements.txt
+#
+# For CUDA builds of torch, install it first from the PyTorch index, e.g.:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121
+
+# --- model + training ---
+torch>=2.1.0
+transformers>=4.40.0
+
+# --- data ---
+pandas>=2.0.0
+numpy>=1.24.0
+pyarrow>=14.0.0          # parquet reader for track_A_combined.parquet
+
+# --- metrics + splitting ---
+scikit-learn>=1.3.0
+
+# --- experiment tracking ---
+mlflow>=2.10.0
+
+# --- hyperparameter search (tune.py: Optuna TPE sampler) ---
+optuna>=3.5.0
+
+# --- fairness / bias slices (validate.py) ---
+fairlearn>=0.10.0
+
+# --- confusion-matrix plots (validate.py, Agg backend) ---
+matplotlib>=3.7.0

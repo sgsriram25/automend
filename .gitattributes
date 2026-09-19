@@ -1,0 +1,40 @@
+# Normalise line endings. Everything is stored LF in the repo; Git converts on
+# checkout per the platform. Without this, the same file round-trips between
+# CRLF and LF depending on who committed it and produces phantom diffs.
+* text=auto eol=lf
+
+# Shell scripts and container entrypoints must be LF even on Windows checkouts —
+# a CRLF shebang line makes the kernel fail with "bad interpreter".
+*.sh            text eol=lf
+*.bash          text eol=lf
+Dockerfile*     text eol=lf
+*.Dockerfile    text eol=lf
+
+# Windows-only scripts stay CRLF.
+*.bat           text eol=crlf
+*.cmd           text eol=crlf
+*.ps1           text eol=crlf
+
+# Binary — never touch, never diff.
+*.png           binary
+*.jpg           binary
+*.jpeg          binary
+*.gif           binary
+*.ico           binary
+*.pdf           binary
+*.parquet       binary
+*.pt            binary
+*.bin           binary
+*.safetensors   binary
+*.gguf          binary
+*.docx          binary
+*.xlsx          binary
+
+# Generated / vendored — collapse in PR diffs and exclude from language stats.
+package-lock.json    linguist-generated=true -diff
+*.tsbuildinfo        linguist-generated=true -diff
+.terraform.lock.hcl  linguist-generated=true
+
+# Don't let docs and sample data skew the repo language breakdown.
+docs/**              linguist-documentation
+*.jsonl              linguist-generated=true

@@ -1,0 +1,196 @@
+# Automend MLOps Monorepo - Airflow Docker Compose
+# ================================================
+# Run: docker-compose up -d
+# Access Airflow UI: http://localhost:8080
+# Access Ray Dashboard: http://localhost:8265
+# Default credentials: airflow / airflow
+
+x-airflow-common:
+  &airflow-common
+  image: apache/airflow:2.8.1-python3.10
+  environment:
+    &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: ''
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__API__AUTH_BACKENDS: 'airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session'
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: 'UTC'
+    # Python path for module imports
+    PYTHONPATH: '/opt/airflow'
+    # External API keys (set in .env file)
+    GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+    HF_TOKEN: ${HF_TOKEN:-}
+    STACKOVERFLOW_API_KEY: ${STACKOVERFLOW_API_KEY:-}
+    # Slack alerting (set in .env file)
+    SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+    SLACK_CHANNEL: ${SLACK_CHANNEL:-#automend-alerts}
+    # Data acquisition mode (dummy / sample / full)
+    PIPELINE_DATA_MODE: ${PIPELINE_DATA_MODE:-dummy}
+    # Ray configuration -- workers init Ray locally (no cluster connection)
+    # Set RAY_ADDRESS=ray-head:10001 only if using Ray Client protocol
+    RAY_NUM_CPUS: ${RAY_NUM_CPUS:-4}
+    RAY_OBJECT_STORE_MB: ${RAY_OBJECT_STORE_MB:-512}
+    # Additional Python packages
+    _PIP_ADDITIONAL_REQUIREMENTS: >-
+      dvc>=3.40.0
+      pyarrow>=15.0.0
+      polars>=1.0.0
+      ray[default]==2.10.0
+      numpy>=1.24.0
+      requests>=2.31.0
+      pydantic>=2.0
+      python-dotenv>=1.0.0
+      pyyaml>=6.0
+      datasets>=2.18.0
+      huggingface-hub>=0.22.0
+      google-genai>=1.0
+      fairlearn>=0.9.0
+      scikit-learn>=1.3.0
+      pandas>=2.0.0
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./logs:/opt/airflow/logs
+    - ./plugins:/opt/airflow/plugins
+    - ./src:/opt/airflow/src
+    - ./data:/opt/airflow/data
+    - ./config:/opt/airflow/config
+    - ./tests:/opt/airflow/tests
+    - ./.dvc:/opt/airflow/.dvc
+    - ./.env:/opt/airflow/.env:ro
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on:
+    &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  ray-head:
+    image: rayproject/ray:2.10.0-py310
+    container_name: ray-head
+    ports:
+      - "8265:8265"
+      - "6379:6379"
+    environment:
+      RAY_HEAD_ADDRESS: "0.0.0.0:6379"
+    command: >
+      ray start --head
+      --port=6379
+      --dashboard-host=0.0.0.0
+      --dashboard-port=8265
+      --num-cpus=${RAY_NUM_CPUS:-4}
+      --block
+    volumes:
+      - ./src:/opt/airflow/src
+      - ./data:/opt/airflow/data
+    healthcheck:
+      test: ["CMD", "ray", "status"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+    restart: always
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+      ray-head:
+        condition: service_healthy
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD", "airflow", "jobs", "check", "--job-type", "SchedulerJob", "--hostname", "$${HOSTNAME}"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+      ray-head:
+        condition: service_healthy
+
+  airflow-triggerer:
+    <<: *airflow-common
+    command: triggerer
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type TriggererJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /sources/logs /sources/dags /sources/plugins
+        chown -R "${AIRFLOW_UID:-50000}:0" /sources/{logs,dags,plugins}
+        exec /entrypoint airflow version
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
+      _PIP_ADDITIONAL_REQUIREMENTS: ''
+    user: "0:0"
+    volumes:
+      - .:/sources
+
+  airflow-cli:
+    <<: *airflow-common
+    profiles:
+      - debug
+    environment:
+      <<: *airflow-common-env
+      CONNECTION_CHECK_MAX_COUNT: "0"
+    command:
+      - bash
+      - -c
+      - airflow
+
+volumes:
+  postgres-db-volume:
