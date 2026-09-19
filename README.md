@@ -88,7 +88,7 @@ flowchart TB
     end
 
     subgraph Ingestion["Ingestion and Intelligence"]
-        OTel["OpenTelemetry Collector"]
+        Ingest["POST /api/webhooks/ingest/otlp"]
         WindowW["WindowWorker<br/>5 min rolling windows"]
         Classifier["RoBERTa Classifier<br/>port 8001, 7 classes"]
         CorrW["CorrelationWorker<br/>dedup, cooldown, rules"]
@@ -122,7 +122,7 @@ flowchart TB
     K8sAPI[("Kubernetes API")]
     Ext[("Slack, PagerDuty, Jira")]
 
-    FluentBit --> OTel --> R
+    FluentBit --> Ingest --> R
     AM --> API
     R --> WindowW --> Classifier --> WindowW
     WindowW --> R
@@ -148,7 +148,7 @@ flowchart TB
     classDef ext fill:#7c2d12,stroke:#fb923c,color:#fff
     class Classifier,Architect,Guard,Pydantic ai
     class PG,R store
-    class K8sAPI,Ext,Pods,FluentBit,Prom,AM,OTel,T ext
+    class K8sAPI,Ext,Pods,FluentBit,Prom,AM,T ext
 ```
 
 Component-level diagrams for each plane live in [`docs/architecture.md`](docs/architecture.md).
@@ -192,7 +192,7 @@ automend/
 │
 ├── examples/              demo workloads that emit realistic failure logs
 ├── docs/                  architecture, deployment, training guides
-└── .github/workflows/     build 4 images → push to Artifact Registry → helm upgrade
+└── .github/workflows/     test.yaml (all suites) + build-and-deploy.yaml (images → GKE)
 ```
 
 ---
@@ -207,7 +207,7 @@ automend/
 | Orchestration | Temporal (durable workflows, signal-based human approval) |
 | ML serving | vLLM (Qwen 2.5 1.5B Instruct, QLoRA fine-tuned), FastAPI (RoBERTa classifier) |
 | Data | Postgres with pgvector, Redis (streams + pub/sub + dedup) |
-| Observability | Prometheus, Alertmanager, Grafana, Loki, Fluent Bit, OpenTelemetry |
+| Observability | Prometheus, Alertmanager, Grafana, Loki, Fluent Bit |
 | Data pipeline | Apache Airflow, Ray, Polars, DVC, Fairlearn |
 | Training | QLoRA, MLX (Apple Silicon) / bitsandbytes (CUDA), HuggingFace, MLflow, W&B, Optuna |
 | Infra | Docker Compose (local), Helm + Terraform (GKE, Cloud SQL, Memorystore, Artifact Registry) |
@@ -217,7 +217,7 @@ automend/
 ## Key features
 
 **Event-driven trigger engine.** Ingests alerts from Alertmanager and structured
-logs through OpenTelemetry into Redis streams. A windowed classifier runs a
+logs shipped by Fluent Bit into Redis streams. A windowed classifier runs a
 RoBERTa model against 5-minute windows of normalized logs to detect anomalies
 across 7 training classes, translated to 14 operational labels through a
 log-pattern-aware refinement shim.
@@ -257,7 +257,7 @@ service account keys.
 ```mermaid
 sequenceDiagram
     participant K as Kubernetes Pod
-    participant Fb as Fluent Bit + OTel
+    participant Fb as Fluent Bit
     participant R as Redis streams
     participant W as WindowWorker
     participant C as Classifier
@@ -407,9 +407,12 @@ cd ../helm
 helm upgrade --install automend ./automend -f ./automend/values-gcp.yaml
 ```
 
-CI builds four images, pushes them to Artifact Registry, and runs `helm upgrade`
-on every push to `main`. Authentication uses Workload Identity Federation, so no
-service account keys are stored in GitHub.
+[`build-and-deploy.yaml`](.github/workflows/build-and-deploy.yaml) builds four
+images, pushes them to Artifact Registry, and runs `helm upgrade` on every push
+to `main`. Authentication uses Workload Identity Federation, so no service
+account keys are stored in GitHub. Those four images cover all six app
+deployments — the classifier reuses the worker image and the migration job
+reuses the API image.
 
 Walkthroughs: [`docs/deployment-gcp.md`](docs/deployment-gcp.md) ·
 [`infra/terraform/README.md`](infra/terraform/README.md) ·
@@ -445,8 +448,30 @@ cd inference/GeneratorModel && pytest tests/
 ```
 
 The three backend e2e suites are `test_e2e_full_pipeline`,
-`test_e2e_inference_integration`, and `test_e2e_logs_to_incident`. The inference
-integration suite skips itself unless the real classifier and Qwen proxy are up.
+`test_e2e_inference_integration`, and `test_e2e_logs_to_incident`. Most backend
+suites **self-skip when Postgres and Redis aren't reachable**, so a bare
+`pytest` on a clean machine reports green while skipping a large share of the
+tests. Bring the dependencies up first:
+
+```bash
+docker compose -f infra/docker-compose.infra.yml up -d
+```
+
+Note the port: the tests expect Redis on **6380**, while
+`infra/docker-compose.yml` publishes it on 6379. CI maps the service container
+to 6380 to match the tests.
+
+### In CI
+
+[`.github/workflows/test.yaml`](.github/workflows/test.yaml) runs backend,
+inference, infra and frontend as parallel jobs on every push and PR, with real
+Postgres and Redis service containers so nothing silently skips. The
+data-pipeline suite runs nightly and on manual dispatch — it needs Airflow and
+Ray and is much slower than the rest combined.
+
+`ruff` and `mypy` run as **advisory** steps. They were never wired into CI
+before, so there is an existing backlog; the workflow documents what to clear
+before making them blocking.
 
 ---
 

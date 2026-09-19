@@ -1,0 +1,248 @@
+name: test
+
+# Runs the application test suites. The companion build-and-deploy.yaml only
+# builds images and renders the Helm chart — before this workflow existed,
+# nothing ran backend, inference, infra or frontend tests on a PR.
+#
+# The data-pipeline suite is deliberately not in the default matrix: it needs
+# Airflow and Ray, takes far longer than the rest combined, and its DAGs pull
+# from external APIs. It runs nightly and on demand instead — see the
+# data-pipeline job at the bottom.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # 04:00 UTC daily — the nightly data-pipeline run.
+    - cron: "0 4 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ==========================================================================
+  # Backend — 533 tests. Needs Postgres (pgvector) and Redis; the suites
+  # self-skip when they aren't reachable, so the service containers below are
+  # what makes this job meaningful rather than a green no-op.
+  # ==========================================================================
+  backend:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: automend
+          POSTGRES_PASSWORD: automend
+          POSTGRES_DB: automend
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U automend"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        # Host port 6380, not 6379 — backend/tests hardcode REDIS_PORT = 6380.
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install backend + dev extras
+        run: pip install -e ".[dev]"
+
+      - name: Apply migrations
+        # Also validates that the Alembic chain applies cleanly from scratch.
+        env:
+          AUTOMEND_POSTGRES_HOST: localhost
+          AUTOMEND_POSTGRES_PORT: "5432"
+          AUTOMEND_POSTGRES_USER: automend
+          AUTOMEND_POSTGRES_PASSWORD: automend
+          AUTOMEND_POSTGRES_DB: automend
+        run: alembic upgrade head
+
+      - name: pytest
+        env:
+          AUTOMEND_POSTGRES_HOST: localhost
+          AUTOMEND_POSTGRES_PORT: "5432"
+          AUTOMEND_POSTGRES_USER: automend
+          AUTOMEND_POSTGRES_PASSWORD: automend
+          AUTOMEND_POSTGRES_DB: automend
+          AUTOMEND_REDIS_HOST: localhost
+          AUTOMEND_REDIS_PORT: "6380"
+        run: pytest -q --tb=short
+
+      # ----------------------------------------------------------------------
+      # Lint and type-check are ADVISORY for now (continue-on-error). They were
+      # never wired into CI, so there is an existing backlog: ruff 0.16 reports
+      # ~448 findings on backend/, of which ~114 are B008 — the false positive
+      # every FastAPI codebase gets for `Depends()` in argument defaults.
+      #
+      # To make these blocking:
+      #   1. Pin ruff in pyproject.toml (it is currently `ruff>=0.3.0`, so the
+      #      findings drift every time ruff ships new default rules).
+      #   2. Add `[tool.ruff.lint] ignore = ["B008"]` for the Depends pattern.
+      #   3. Run `ruff check --fix` for the ~245 autofixable findings, review
+      #      the rest, then delete the two continue-on-error lines below.
+      # ----------------------------------------------------------------------
+      - name: ruff (advisory)
+        continue-on-error: true
+        run: ruff check .
+
+      - name: mypy (advisory)
+        continue-on-error: true
+        run: mypy app
+
+  # ==========================================================================
+  # Inference — classifier and generator serving APIs.
+  # ==========================================================================
+  inference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install classifier deps (CPU torch — the CUDA wheel is ~2.5 GB)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r inference/ClassifierModel/classifierModelAPI/requirements.txt
+          pip install -r inference/ClassifierModel/classifierModelAPI/tests/requirements-test.txt
+
+      - name: Classifier tests
+        working-directory: inference/ClassifierModel/classifierModelAPI
+        run: pytest tests/ -q --tb=short
+
+      - name: Install generator deps
+        run: |
+          pip install -r inference/GeneratorModel/generatorModelAPI/requirements.txt
+          pip install -r inference/GeneratorModel/tests/requirements-test.txt
+
+      - name: Generator unit tests
+        working-directory: inference/GeneratorModel/generatorModelAPI
+        run: pytest tests/ -q --tb=short
+
+      - name: Start mock proxy for the integration suite
+        # tests/integration/ is black-box: it POSTs to a proxy on :8002 with no
+        # skip guard. mock_proxy.py is the stand-in for the real vLLM-backed
+        # proxy, so the contract is exercised without a GPU.
+        working-directory: inference/GeneratorModel
+        run: |
+          python tests/mock_proxy.py &
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8002/docs > /dev/null && break
+            sleep 1
+          done
+
+      - name: Generator integration tests
+        working-directory: inference/GeneratorModel
+        env:
+          PROXY_URL: http://localhost:8002
+        run: pytest tests/integration/ -q --tb=short
+
+  # ==========================================================================
+  # Infra — docker-compose structure and Dockerfile wiring. The Helm chart
+  # tests live in build-and-deploy.yaml, which already installs helm.
+  # ==========================================================================
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install test deps
+        run: pip install pytest pyyaml
+
+      - name: Compose + Dockerfile tests
+        run: pytest infra/tests/ -q --tb=short
+
+  # ==========================================================================
+  # Frontend — typecheck plus the ReactFlow ⇄ PlaybookSpec adapter round-trip.
+  # ==========================================================================
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # adapters.test.ts runs on node:test with --experimental-strip-types,
+          # which needs 22.7+.
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Adapter tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+
+  # ==========================================================================
+  # Data pipeline — 519 tests across 6 dataset packages. Heavy (Airflow + Ray)
+  # so it is not gated on PRs. Nightly and manual only.
+  # ==========================================================================
+  data-pipeline:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: data-pipeline
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install pipeline deps
+        run: pip install -r requirements.txt
+
+      - name: pytest
+        env:
+          # Offline synthetic data — no API tokens, no network downloads.
+          PIPELINE_DATA_MODE: dummy
+        # Flags come from data-pipeline/pytest.ini (testpaths, -v, --tb=short).
+        run: pytest

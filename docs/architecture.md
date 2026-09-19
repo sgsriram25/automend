@@ -94,10 +94,10 @@ flowchart TB
     subgraph KubernetesSignals["Kubernetes Cluster Signals"]
         WorkloadPods["Workload Pods<br/>Deployments / StatefulSets"]
         FluentBit["Fluent Bit<br/>log collector"]
-        OtelCollector["OpenTelemetry Collector"]
+        IngestRoute["API ingest route<br/>POST /api/webhooks/ingest/otlp"]
         Prometheus["Prometheus"]
         Alertmanager["Alertmanager"]
-        WorkloadPods --> FluentBit --> OtelCollector
+        WorkloadPods --> FluentBit
         WorkloadPods --> Prometheus --> Alertmanager
     end
 
@@ -170,7 +170,7 @@ flowchart TB
     FrontendBrowser -.JWT WS.-> IncidentsWsEndpoint
 
     %% Ingestion
-    OtelCollector -->|logs| RedisCache
+    FluentBit -->|JSON log batches| IngestRoute --> RedisCache
     Alertmanager -->|webhook| WebhooksRoutes
     WebhooksRoutes --> RedisCache
 
@@ -221,7 +221,7 @@ flowchart TB
     classDef ext fill:#7c2d12,stroke:#fb923c,color:#fff
     class RobertaClassifierService,QwenVllmServer,ArchitectProxyService,ArchitectClient,ClassifierClient,EmbeddingService,VectorSearchService ai
     class PostgresDb,RedisCache,PostgresStore,RedisStore store
-    class KubernetesApi,ExternalNotifiers,WorkloadPods,FluentBit,OtelCollector,Prometheus,Alertmanager,TemporalServer ext
+    class KubernetesApi,ExternalNotifiers,WorkloadPods,FluentBit,Prometheus,Alertmanager,TemporalServer ext
 ```
 
 ---
@@ -231,7 +231,7 @@ flowchart TB
 ### Runtime: logs → remediation
 
 ```
-Workload Pods → Fluent Bit → OpenTelemetry Collector → Redis stream `normalized_logs`
+Workload Pods → Fluent Bit → POST /api/webhooks/ingest/otlp → Redis stream `normalized_logs`
   → WindowWorker (5-min windows) → RoBERTa-base classifier (:8001)
   → Redis stream `classified_events` + classifier_outputs (Postgres)
   → CorrelationWorker (dedup, cooldown, TriggerRule lookup, kill-switch check)

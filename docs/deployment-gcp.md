@@ -375,7 +375,7 @@ tfvars + apply, then retry destroy.
 
 ## See also
 
-- [`infra/terraform/README.md`](infra/terraform/README.md) — Terraform
+- [`infra/terraform/README.md`](../infra/terraform/README.md) — Terraform
   module-level details, bucket bootstrap, apply workflows.
-- [`.github/workflows/build-and-deploy.yaml`](.github/workflows/build-and-deploy.yaml) —
+- [`.github/workflows/build-and-deploy.yaml`](../.github/workflows/build-and-deploy.yaml) —
   CI pipeline that this runbook ties into.
