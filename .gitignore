@@ -83,8 +83,15 @@ yarn-error.log*
 
 # ---------------------------------------------------------------------------
 # Data — versioned with DVC, not Git. See data-pipeline/README.md.
+#
+# The directory skeleton IS committed (via .gitkeep) because
+# data-pipeline/docker-compose.yaml bind-mounts these paths. If they don't
+# exist on the host, Docker creates them root-owned and Airflow can't write.
 # ---------------------------------------------------------------------------
-data-pipeline/data/
+data-pipeline/data/*
+data-pipeline/data/*/*
+!data-pipeline/data/*/
+!data-pipeline/data/*/.gitkeep
 data-pipeline/src/dataset_*/data/
 *.parquet
 *.jsonl
@@ -104,7 +111,8 @@ data-pipeline/src/dataset_*/data/
 # ---------------------------------------------------------------------------
 # Airflow (data-pipeline/)
 # ---------------------------------------------------------------------------
-logs/
+logs/*
+!logs/.gitkeep
 airflow.db
 airflow.cfg
 webserver_config.py
