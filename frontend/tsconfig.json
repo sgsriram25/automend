@@ -11,6 +11,10 @@
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
+    // adapters.test.ts imports './adapters.ts' with the extension because
+    // `node --test --experimental-strip-types` resolves the real file path.
+    // Legal only alongside "noEmit": true, which is set below.
+    "allowImportingTsExtensions": true,
     "jsx": "preserve",
     "incremental": true,
     "plugins": [{ "name": "next" }],
