@@ -34,11 +34,19 @@ def _pg_available() -> bool:
     if not _HAS_DEPS:
         return False
     try:
-        conn = asyncio.get_event_loop().run_until_complete(
-            asyncpg.connect(user="automend", password="automend",
-                            database="automend", host="localhost", port=5432, timeout=3)
-        )
-        asyncio.get_event_loop().run_until_complete(conn.close())
+        async def _probe() -> None:
+            conn = await asyncpg.connect(
+                user="automend",
+                password="automend",
+                database="automend",
+                host="localhost",
+                port=5432,
+                timeout=3,
+            )
+            await conn.close()
+
+        # connect and close must share one loop, so asyncio.run() wraps both.
+        asyncio.run(_probe())
         return True
     except Exception:
         return False

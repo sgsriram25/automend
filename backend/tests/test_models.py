@@ -21,6 +21,7 @@ from app.models.db import (
     ClassifierOutput,
     Incident,
     IncidentEvent,
+    ModelFeedback,
     Playbook,
     PlaybookVersion,
     Project,
@@ -47,6 +48,7 @@ EXPECTED_TABLES = {
     "classifier_outputs": ClassifierOutput,
     "approval_requests": ApprovalRequest,
     "alert_rules": AlertRule,
+    "model_feedback": ModelFeedback,
 }
 
 
@@ -56,9 +58,15 @@ class TestModelRegistry:
         for name in EXPECTED_TABLES:
             assert name in table_names, f"Table '{name}' not in metadata"
 
-    def test_exactly_11_tables(self):
-        # 10 tables from backend_architecture.md + 1 projects (Phase 9.2, DECISION-017)
-        assert len(Base.metadata.tables) == 11
+    def test_no_unexpected_tables(self):
+        """Metadata holds exactly the tables in EXPECTED_TABLES — no more.
+
+        Derived from EXPECTED_TABLES rather than a hardcoded count, so adding a
+        model forces an update here instead of silently breaking a magic number.
+        The previous version asserted == 11 and went stale the moment migration
+        005 introduced model_feedback.
+        """
+        assert set(Base.metadata.tables) == set(EXPECTED_TABLES)
 
     @pytest.mark.parametrize("table_name,model_cls", EXPECTED_TABLES.items())
     def test_tablename_matches(self, table_name, model_cls):

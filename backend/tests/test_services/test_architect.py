@@ -94,8 +94,16 @@ class TestExtractJson:
         assert len(result["steps"]) == 2
 
     def test_invalid_json_raises(self):
-        with pytest.raises(json.JSONDecodeError):
+        """_extract_json wraps the decode failure in a RuntimeError carrying a
+        preview of what the model actually returned, chained to the original
+        JSONDecodeError. This test previously expected the bare
+        JSONDecodeError and predates that wrapping."""
+        with pytest.raises(RuntimeError) as exc_info:
             _extract_json("not json at all")
+
+        assert "not valid JSON" in str(exc_info.value)
+        # `raise ... from e` must preserve the cause for debugging.
+        assert isinstance(exc_info.value.__cause__, json.JSONDecodeError)
 
 
 # ---------------------------------------------------------------------------

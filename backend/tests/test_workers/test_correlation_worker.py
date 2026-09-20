@@ -47,11 +47,19 @@ def _infra_available() -> bool:
         return False
     # Postgres
     try:
-        conn = asyncio.get_event_loop().run_until_complete(
-            asyncpg.connect(user="automend", password="automend",
-                            database="automend", host="localhost", port=5432, timeout=3)
-        )
-        asyncio.get_event_loop().run_until_complete(conn.close())
+        async def _probe() -> None:
+            conn = await asyncpg.connect(
+                user="automend",
+                password="automend",
+                database="automend",
+                host="localhost",
+                port=5432,
+                timeout=3,
+            )
+            await conn.close()
+
+        # connect and close must share one loop, so asyncio.run() wraps both.
+        asyncio.run(_probe())
     except Exception:
         return False
     return True

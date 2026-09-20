@@ -56,7 +56,7 @@ class TestGetDb:
         try:
             gen = deps.get_db()
             with pytest.raises(RuntimeError, match="Database not initialized"):
-                asyncio.get_event_loop().run_until_complete(gen.__anext__())
+                asyncio.run(gen.__anext__())
         finally:
             deps._session_factory = original
 
@@ -70,7 +70,7 @@ class TestGetDb:
         deps._session_factory = mock_factory
         try:
             gen = deps.get_db()
-            session = asyncio.get_event_loop().run_until_complete(gen.__anext__())
+            session = asyncio.run(gen.__anext__())
             assert session is mock_session
         finally:
             deps._session_factory = original
@@ -87,7 +87,7 @@ class TestGetRedis:
         deps._redis = None
         try:
             with pytest.raises(RuntimeError, match="Redis not initialized"):
-                asyncio.get_event_loop().run_until_complete(deps.get_redis())
+                asyncio.run(deps.get_redis())
         finally:
             deps._redis = original
 
@@ -96,7 +96,7 @@ class TestGetRedis:
         original = deps._redis
         deps._redis = mock_redis
         try:
-            result = asyncio.get_event_loop().run_until_complete(deps.get_redis())
+            result = asyncio.run(deps.get_redis())
             assert result is mock_redis
         finally:
             deps._redis = original
@@ -113,7 +113,7 @@ class TestGetTemporalClient:
         deps._temporal = None
         try:
             with pytest.raises(RuntimeError, match="Temporal client not available"):
-                asyncio.get_event_loop().run_until_complete(deps.get_temporal_client())
+                asyncio.run(deps.get_temporal_client())
         finally:
             deps._temporal = original
 
@@ -122,7 +122,7 @@ class TestGetTemporalClient:
         original = deps._temporal
         deps._temporal = mock_temporal
         try:
-            result = asyncio.get_event_loop().run_until_complete(deps.get_temporal_client())
+            result = asyncio.run(deps.get_temporal_client())
             assert result is mock_temporal
         finally:
             deps._temporal = original
@@ -145,7 +145,7 @@ class TestLifecycle:
         # Temporal connect is async
         mock_temporal_cls.connect = AsyncMock(return_value=MagicMock())
 
-        asyncio.get_event_loop().run_until_complete(deps.init_dependencies())
+        asyncio.run(deps.init_dependencies())
 
         mock_engine_fn.assert_called_once()
         mock_redis_cls.from_url.assert_called_once()
@@ -161,7 +161,7 @@ class TestLifecycle:
         mock_redis_cls.from_url.return_value = MagicMock()
         mock_temporal_cls.connect = AsyncMock(side_effect=Exception("connection refused"))
 
-        asyncio.get_event_loop().run_until_complete(deps.init_dependencies())
+        asyncio.run(deps.init_dependencies())
 
         # Should not raise — temporal is optional at startup
         assert deps._temporal is None
@@ -174,7 +174,7 @@ class TestLifecycle:
         deps._session_factory = MagicMock()
         deps._temporal = MagicMock()
 
-        asyncio.get_event_loop().run_until_complete(deps.cleanup_dependencies())
+        asyncio.run(deps.cleanup_dependencies())
 
         assert deps._engine is None
         assert deps._session_factory is None
@@ -188,7 +188,7 @@ class TestLifecycle:
         deps._temporal = None
 
         # Should not raise
-        asyncio.get_event_loop().run_until_complete(deps.cleanup_dependencies())
+        asyncio.run(deps.cleanup_dependencies())
 
 
 # ---------------------------------------------------------------------------
@@ -244,9 +244,16 @@ class TestGetCurrentUser:
         resp = self.client.get("/me", headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 401
 
-    def test_missing_auth_header_returns_403(self):
+    def test_missing_auth_header_is_rejected(self):
+        """A request with no Authorization header must not reach the handler.
+
+        FastAPI changed the status HTTPBearer returns for a missing header:
+        older versions gave 403, newer ones give 401, which is the correct code
+        per RFC 7235. pyproject pins only `fastapi>=0.110.0`, so accept either
+        rather than pinning the test to one version's behaviour.
+        """
         resp = self.client.get("/me")
-        assert resp.status_code == 403  # HTTPBearer returns 403 if no header
+        assert resp.status_code in (401, 403)
 
 
 # ---------------------------------------------------------------------------

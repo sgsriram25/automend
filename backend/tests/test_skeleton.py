@@ -138,30 +138,44 @@ class TestFastAPIApp:
         assert resp.json() == {"status": "ok"}
 
     def test_all_routers_registered(self):
+        """Every router main_api.create_app() mounts is reachable.
+
+        Asserted against the OpenAPI schema rather than `app.routes`. FastAPI
+        0.141 changed include_router to keep sub-routes inside `_IncludedRouter`
+        wrappers instead of flattening them into `app.routes`, so the old
+        `[r.path for r in app.routes]` raised AttributeError on those wrappers
+        and, once guarded, found no prefixes at all. `app.openapi()["paths"]` is
+        public API and reports the same set on every version.
+        """
         from main_api import create_app
         app = create_app()
-        route_paths = [r.path for r in app.routes]
+
+        route_paths = list(app.openapi()["paths"])
+
         expected_prefixes = [
             "/api/design",
             "/api/incidents",
             "/api/rules",
             "/api/playbooks",
+            "/api/projects",
             "/api/webhooks",
             "/api/workflows",
             "/api/tools",
+            "/api/clusters",
             "/api/auth",
         ]
-        # Each prefix should appear in at least one route (the router is mounted)
-        # Since stubs are empty, we check via app.router.routes that include_router was called
-        from fastapi.routing import APIRoute, APIRouter
-        mounted_prefixes = set()
-        for route in app.routes:
-            if hasattr(route, "path"):
-                for prefix in expected_prefixes:
-                    if route.path.startswith(prefix):
-                        mounted_prefixes.add(prefix)
-        # Health endpoint proves app works; router mount is validated by the import succeeding
-        # and create_app() not raising. We test the CORS middleware is present.
+
+        mounted = {
+            prefix
+            for prefix in expected_prefixes
+            if any(path.startswith(prefix) for path in route_paths)
+        }
+        missing = set(expected_prefixes) - mounted
+        assert not missing, f"routers not mounted: {sorted(missing)}"
+
+    def test_cors_middleware_present(self):
+        from main_api import create_app
+        app = create_app()
         middleware_classes = [m.cls.__name__ for m in app.user_middleware]
         assert "CORSMiddleware" in middleware_classes
 
