@@ -9,7 +9,7 @@ classifies production failures, generates a remediation playbook from plain
 English, and executes it against your cluster with a human gate on anything
 destructive.
 
-[![Demo](https://img.shields.io/badge/▶_Watch_the_demo-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/fT84RhOlLYU)
+[![Demo](https://img.shields.io/badge/▶_Watch_the_demo-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/vEMLPlMdKyo)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
 </div>
@@ -48,9 +48,9 @@ workflow, and pages a human only when the system isn't sure.
 
 ## Demo
 
-[![AutoMend demo — from alert to action in seconds](https://img.youtube.com/vi/fT84RhOlLYU/maxresdefault.jpg)](https://youtu.be/fT84RhOlLYU)
+[![AutoMend demo — from alert to action in seconds](docs/images/demo-thumbnail.png)](https://youtu.be/vEMLPlMdKyo)
 
-▶️ **[Watch the product demo](https://youtu.be/fT84RhOlLYU)** — click the thumbnail above.
+▶️ **[Watch the product demo](https://youtu.be/vEMLPlMdKyo)** — click the thumbnail above.
 
 ---
 
