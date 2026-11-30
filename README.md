@@ -1,49 +1,35 @@
-<div align="center">
-
 # AutoMend
 
-### From alert to action in seconds.
+### From alert to action — automated incident response for ML systems and infrastructure
 
-**Zapier for MLOps & Infra** — a self-healing incident response platform that
-classifies production failures, generates a remediation playbook from plain
-English, and executes it against your cluster with a human gate on anything
-destructive.
+**AutoMend is a platform that detects infrastructure problems and runs predefined steps to fix them, pausing for human approval wherever a playbook asks for it.** Think of it as Zapier for MLOps and infrastructure: when a problem occurs, a workflow runs in response.
 
-[![Demo](https://img.shields.io/badge/▶_Watch_the_demo-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/vEMLPlMdKyo)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
-
-</div>
-
----
-
-Most monitoring stacks stop at the alert. A pod starts thrashing, a GPU goes
-idle at 3 am, a drift score crosses a threshold — and a dashboard turns red.
-Then someone has to wake up, open five tabs, and type `kubectl` into a terminal.
-
-AutoMend replaces that "someone" with a validated, auditable remediation
-workflow, and pages a human only when the system isn't sure.
-
----
+[![Watch the demo](https://img.shields.io/badge/Watch_the_demo-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/vEMLPlMdKyo) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
 ## Table of contents
 
 - [Demo](#demo)
-- [What it does](#what-it-does)
-- [Architecture](#architecture)
-- [Repository layout](#repository-layout)
-- [Tech stack](#tech-stack)
-- [Key features](#key-features)
-- [Runtime flow](#runtime-flow)
-- [The two models](#the-two-models)
-- [The data pipeline](#the-data-pipeline)
-- [API overview](#api-overview)
-- [Database schema](#database-schema)
-- [Running locally](#running-locally)
-- [Deployment](#deployment)
-- [Testing](#testing)
-- [Troubleshooting](#troubleshooting)
-- [Roadmap](#roadmap)
-- [Design decisions worth calling out](#design-decisions-worth-calling-out)
+- [1. The problem](#1-the-problem)
+- [2. How AutoMend works](#2-how-automend-works)
+- [3. Two ways to create a playbook](#3-two-ways-to-create-a-playbook)
+- [4. Architecture at a glance](#4-architecture-at-a-glance)
+- [5. The two AI models](#5-the-two-ai-models)
+- [6. Safety and reliability](#6-safety-and-reliability)
+- [7. Data pipeline and model training](#7-data-pipeline-and-model-training)
+- [8. Technology stack and repository guide](#8-technology-stack-and-repository-guide)
+  - [Tech stack](#tech-stack)
+  - [Repository layout](#repository-layout)
+- [9. Quick start: run AutoMend locally](#9-quick-start-run-automend-locally)
+- [10. Cloud deployment](#10-cloud-deployment)
+- [11. Developer reference](#11-developer-reference)
+  - [Key features](#key-features)
+  - [API overview](#api-overview)
+  - [Database schema](#database-schema)
+  - [Runtime flow](#runtime-flow)
+  - [Testing](#testing)
+  - [Troubleshooting](#troubleshooting)
+  - [Design decisions worth calling out](#design-decisions-worth-calling-out)
+  - [Roadmap](#roadmap)
 - [Documentation map](#documentation-map)
 - [Team](#team)
 - [License](#license)
@@ -56,29 +42,111 @@ workflow, and pages a human only when the system isn't sure.
 
 ▶️ **[Watch the product demo](https://youtu.be/vEMLPlMdKyo)** — click the thumbnail above.
 
----
+## 1. The problem
 
-## What it does
+Monitoring tools such as Prometheus and Grafana help engineers notice when something goes wrong. But noticing a problem is not the same as fixing it.
 
-AutoMend sits between your observability stack (Grafana, Datadog, Prometheus,
-Alertmanager) and your infrastructure (Kubernetes, KServe). When a monitored
-signal crosses a threshold or a log window is classified as anomalous, the
-system:
+For example, an ML application running on Kubernetes might crash because it runs out of GPU memory. A monitoring tool raises an alert, but an engineer still has to investigate, decide what to do and perform the fix.
 
-1. **Correlates** the signal into an incident, deduplicates, and applies a cooldown.
-2. **Looks up** the playbook bound to that incident type.
-3. **Executes** a durable Temporal workflow that runs the remediation steps —
-   scale, rollback, restart, notify, page, ticket.
-4. **Pauses** for human approval on anything destructive, routed through Slack.
-5. **Streams** live status back to the web UI over an authenticated WebSocket.
+| Traditional incident response | With AutoMend |
+|---|---|
+| Monitoring tool raises an alert | AutoMend receives the alert or detects a problem from logs |
+| Engineer investigates and chooses a response | AutoMend identifies the incident and finds a matching playbook |
+| Engineer manually runs commands | A workflow engine runs the configured actions |
+| Engineer coordinates risky changes | Approval steps pause the workflow until a human approves in Slack |
+| Progress is tracked manually | The dashboard shows live progress and records actions |
 
-For playbook authoring, you either drag and drop nodes on a ReactFlow canvas or
-describe the intent in natural language to a fine-tuned Qwen 2.5 model that
-emits the workflow JSON directly.
+## 2. How AutoMend works
 
----
+```mermaid
+flowchart TD
+    A[Application logs or monitoring alerts] --> B[Identify and group the problem]
+    B --> C{Matching playbook?}
+    C -->|Yes| D[Start remediation workflow]
+    C -->|No| E[No automatic matching workflow]
+    D --> F{Approval step?}
+    F -->|Yes| G[Request approval in Slack]
+    G -->|Approved| H[Run action]
+    G -->|Denied or timed out| I[Stop before the gated action]
+    F -->|No| H
+    H --> J[Record progress and update dashboard]
+```
 
-## Architecture
+A **playbook** is a reusable set of instructions for responding to a particular problem. A **workflow** is a running instance of those instructions. An **incident** is the problem AutoMend tracks.
+
+### Example: an ML application runs out of GPU memory
+
+1. A Kubernetes pod (a unit that runs application containers) produces CUDA out-of-memory logs.
+2. Fluent Bit collects the logs and sends them to AutoMend.
+3. AutoMend groups logs into five-minute rolling windows. Its classifier identifies the likely failure type.
+4. The correlation worker checks whether the incident is a duplicate, whether a cooldown applies, and which playbook matches.
+5. The correlation worker starts the matching GPU remediation playbook as a Temporal workflow. Depending on its configuration, the playbook may include scaling, restarting or rolling back a workload, or notifying an engineer.
+6. If the playbook includes an approval step, the workflow pauses there until someone approves or denies it in Slack.
+7. The dashboard receives progress updates and the database records the audit trail.
+
+This example illustrates the intended flow, not a measured resolution time or a guarantee that every failure can be fixed automatically.
+
+## 3. Two ways to create a playbook
+
+| Visual builder | AI-powered builder (Generative Architect) |
+|---|---|
+| Drag and connect nodes using ReactFlow | Describe the desired response in plain English |
+| Configure actions directly | AI generates structured workflow JSON |
+| Useful for precise manual control | Useful for creating an initial workflow quickly |
+
+Example instruction (illustrative): “Restart the affected workload and notify the team in Slack.”
+
+```mermaid
+flowchart TD
+    A[Plain English instruction] --> B[Qwen Generative Architect]
+    B --> C[Workflow JSON]
+    C --> D[Five-stage JSON repair]
+    D --> E{Pydantic validation}
+    E -->|Valid workflow| F[Workflow eligible for use]
+    E -->|Valid refusal| G[Show refusal message]
+    E -->|Invalid| H[Reject output]
+```
+
+The model uses a fixed tool registry. A valid response is either a workflow with at least one step or a refusal with a message and no steps. Unknown fields are forbidden. Structural validation helps prevent malformed output; it does not by itself prove that a workflow is operationally correct.
+
+The diagram shows the self-hosted Qwen path (`AUTOMEND_ARCHITECT_PROVIDER=local`), which adds the five-stage JSON repair in `inference/GeneratorModel`. The backend can also call a hosted model instead: `anthropic` is the default and the GCP deployment uses `gemini`. Output from every provider goes through the same backend validation.
+
+The AI builder operates at **design time**, when playbooks are created. At **runtime**, AutoMend looks up existing playbooks and executes them rather than requiring the language model to generate a new fix for each alert.
+
+## 4. Architecture at a glance
+
+```mermaid
+flowchart TD
+    A[Kubernetes applications] --> B[Fluent Bit collects logs]
+    A --> C[Prometheus and Alertmanager]
+    B --> D[FastAPI ingestion]
+    C --> D
+    D --> E[Redis event streams]
+    E --> F[Window worker and classifier]
+    F --> G[Correlation worker]
+    G --> H[Temporal workflow engine]
+    H --> I[Kubernetes and external tools]
+    G --> J[(Postgres)]
+    H --> J
+    G --> K[Redis pub/sub and WebSocket]
+    K --> L[Next.js dashboard]
+```
+
+This is a simplified logical view of the system. The detailed architecture below shows every component connection.
+
+| Component | What it does in simple terms |
+|---|---|
+| FastAPI | Receives requests, alerts and logs; exposes the backend API |
+| Redis | Passes events between workers, supports deduplication and live updates |
+| WindowWorker | Groups logs into five-minute windows and calls the classifier |
+| CorrelationWorker | Groups related events, avoids duplicate responses and finds matching rules |
+| Temporal | Runs workflows durably and waits for approval signals |
+| PostgreSQL + pgvector | Stores application records and supports vector search |
+| Next.js + ReactFlow | Provides the dashboard and visual workflow editor |
+| Kubernetes API | Performs configured infrastructure changes |
+| Slack, PagerDuty, Jira | Approval, notification, paging and ticket integrations |
+
+### Detailed architecture
 
 ```mermaid
 flowchart TB
@@ -157,9 +225,121 @@ flowchart TB
 
 Component-level diagrams for each plane live in [`docs/architecture.md`](docs/architecture.md).
 
----
+## 5. The two AI models
 
-## Repository layout
+AutoMend uses two separate models because detecting a failure and writing a workflow are different tasks.
+
+```mermaid
+flowchart LR
+    A[Application logs] --> B[Track A: RoBERTa]
+    B --> C[Failure label and confidence]
+    D[User instructions and tool registry] --> E[Track B: Qwen]
+    E --> F[Structured workflow JSON]
+```
+
+**Track A — What went wrong?** RoBERTa classifies log windows into seven learned classes. A rule-based refinement layer maps these to fourteen operational labels that playbooks can use. The local default uses a rule-based stub; serving the trained model requires configuration.
+
+**Track B — What steps should this playbook contain?** A fine-tuned Qwen 2.5 generates workflow JSON from a user's instructions and the available tools. QLoRA is a memory-efficient way to fine-tune the model. The generated result must pass validation before it can be used. In deployments that don't self-host Qwen, a hosted model (Anthropic or Gemini) fills the same role.
+
+### Technical model details
+
+| | Track A — Trigger Engine | Track B — Generative Architect |
+|---|---|---|
+| Base model | `roberta-base` | `Qwen2.5-1.5B-Instruct` |
+| Task | Classify a 5-min log window into an anomaly class | Turn plain English + a tool registry into workflow JSON |
+| Method | Full fine-tune, Focal Loss for class imbalance | QLoRA supervised fine-tuning, assistant-only loss |
+| Training data | DS1 Alibaba, DS2 LogHub → Format A (Parquet) | DS3–DS6 → Format B (ChatML JSONL) |
+| Tracking | MLflow | Weights & Biases |
+| Tuning | Optuna TPE sweep | W&B sweeps |
+| Served by | `inference/ClassifierModel` (`:8001`) | `inference/GeneratorModel` (vLLM proxy) |
+| Code | [`model-training/track_a_classifier`](model-training/track_a_classifier) | [`model-training/track_b_architect`](model-training/track_b_architect) |
+
+Track A optimises for **macro F1 and per-class recall**, not accuracy — the
+label distribution is dominated by `Normal`, and a model that never fires is
+useless as a trigger engine. Focal Loss with `gamma=2.0` and per-class `alpha`
+weights forces the gradient onto the rare classes.
+
+Track B runs the same commands on every platform: the pipeline detects the
+device at startup and routes to bitsandbytes 4-bit + PEFT on CUDA, `mlx-lm` on
+Apple Silicon, or fp32 on CPU.
+
+## 6. Safety and reliability
+
+AutoMend separates AI-generated instructions from controlled execution. Its protections include:
+
+- **Human approval:** every tool is labelled read, write or destructive (`rollback_release` and `drain_node` are destructive). The designer warns when a write or destructive step has no approval step before it, and the Generative Architect is instructed to add one. An approval step pauses the workflow until someone approves or denies it in Slack. Approval is not enforced automatically: a playbook without an approval step runs without one.
+- **Durable execution:** Temporal can resume workflow progress after a worker crash using recorded history. Activities that have not recorded completion may be retried.
+- **Deduplication and cooldown:** reduce repeated responses to the same problem.
+- **Audit trail:** each step records an event in PostgreSQL.
+- **Versioning:** executed workflow versions are immutable.
+- **Kill switch:** each project owns a Kubernetes namespace and has a `playbooks_enabled` flag. When the flag is off, the correlation worker still records incidents from that namespace but doesn't start any workflow for them.
+- **Live updates:** JWT-authenticated WebSockets stream incident and workflow progress.
+
+## 7. Data pipeline and model training
+
+Before the models can be trained, raw data must be collected, cleaned, checked and converted into a suitable format. Six datasets feed two training tracks.
+
+```mermaid
+flowchart TD
+    A[DS1 Alibaba and DS2 LogHub] --> C[Clean and validate data]
+    B[DS3 to DS6 workflow and code datasets] --> C
+    C --> D[Detect anomalies and check bias]
+    D --> E[Export and version data]
+    E --> F[Format A: Parquet]
+    E --> G[Format B: ChatML JSONL]
+    F --> H[Train RoBERTa]
+    G --> I[Fine-tune Qwen]
+```
+
+Airflow manages the order of tasks and retries. Ray processes data in parallel, Polars performs data transformations, and DVC tracks dataset versions. Fairlearn supports bias analysis.
+
+| # | Dataset | Track | Source |
+|---|---------|-------|--------|
+| DS1 | Alibaba Cluster Trace 2017 | A | Cluster telemetry CSVs |
+| DS2 | LogHub (Linux, Hadoop, HDFS, Spark, HPC) | A | LogPAI |
+| DS3 | StackOverflow MLOps Q&A | B | Stack Exchange API |
+| DS4 | Synthetic MLOps scenarios | B | Google Gemini 2.5 Flash |
+| DS5 | Glaive function calling v2 | B | HuggingFace Hub |
+| DS6 | The Stack (IaC / YAML sub-corpus) | B | HuggingFace Hub |
+
+Every dataset DAG follows the same shape:
+
+```
+acquire_data ──► preprocess_data ──► validate_schema ──► schema_stats
+                                                              │
+                                                              ▼
+      dvc_version ◄── export_to_interim ◄── bias_detection ◄── detect_anomalies
+```
+
+`acquire_data` is self-contained — if raw data is missing it acquires it based
+on `PIPELINE_DATA_MODE`:
+
+- `dummy` — generate synthetic data offline (fast, no network, for E2E tests)
+- `sample` — download a capped subset from the real source
+- `full` — download the complete dataset (API tokens required)
+
+Full details in [`data-pipeline/README.md`](data-pipeline/README.md).
+
+## 8. Technology stack and repository guide
+
+The frontend is what users interact with; the backend coordinates operations; inference services run the models; the data pipeline prepares training data; infrastructure files define how everything is deployed.
+
+### Tech stack
+
+| Layer | Tools |
+|-------|-------|
+| Frontend | Next.js 14 App Router, React 18, TypeScript, Tailwind, ReactFlow |
+| API | FastAPI, Pydantic v2, JWT auth, WebSocket |
+| Workers | Python async workers for windowing, correlation, and Temporal activities |
+| Orchestration | Temporal (durable workflows, signal-based human approval) |
+| ML serving | vLLM (Qwen 2.5 1.5B Instruct, QLoRA fine-tuned), FastAPI (RoBERTa classifier) |
+| Data | Postgres with pgvector, Redis (streams + pub/sub + dedup) |
+| Observability | Prometheus, Alertmanager, Grafana, Loki, Fluent Bit |
+| Data pipeline | Apache Airflow, Ray, Polars, DVC, Fairlearn |
+| Training | QLoRA, MLX (Apple Silicon) / bitsandbytes (CUDA), HuggingFace, MLflow, W&B, Optuna |
+| Infra | Docker Compose (local), Helm + Terraform (GKE, Cloud SQL, Memorystore, Artifact Registry) |
+
+### Repository layout
 
 ```
 automend/
@@ -199,211 +379,9 @@ automend/
 └── .github/workflows/     test.yaml (all suites) + build-and-deploy.yaml (images → GKE)
 ```
 
----
+## 9. Quick start: run AutoMend locally
 
-## Tech stack
-
-| Layer | Tools |
-|-------|-------|
-| Frontend | Next.js 14 App Router, React 18, TypeScript, Tailwind, ReactFlow |
-| API | FastAPI, Pydantic v2, JWT auth, WebSocket |
-| Workers | Python async workers for windowing, correlation, and Temporal activities |
-| Orchestration | Temporal (durable workflows, signal-based human approval) |
-| ML serving | vLLM (Qwen 2.5 1.5B Instruct, QLoRA fine-tuned), FastAPI (RoBERTa classifier) |
-| Data | Postgres with pgvector, Redis (streams + pub/sub + dedup) |
-| Observability | Prometheus, Alertmanager, Grafana, Loki, Fluent Bit |
-| Data pipeline | Apache Airflow, Ray, Polars, DVC, Fairlearn |
-| Training | QLoRA, MLX (Apple Silicon) / bitsandbytes (CUDA), HuggingFace, MLflow, W&B, Optuna |
-| Infra | Docker Compose (local), Helm + Terraform (GKE, Cloud SQL, Memorystore, Artifact Registry) |
-
----
-
-## Key features
-
-**Event-driven trigger engine.** Ingests alerts from Alertmanager and structured
-logs shipped by Fluent Bit into Redis streams. A windowed classifier runs a
-RoBERTa model against 5-minute windows of normalized logs to detect anomalies
-across 7 training classes, translated to 14 operational labels through a
-log-pattern-aware refinement shim.
-
-**Generative Architect.** A chat interface backed by a fine-tuned Qwen 2.5 1.5B
-model that takes plain English and emits workflow JSON against a fixed tool
-registry. Every output passes through a 5-stage JSON repair pipeline for
-truncated or malformed responses, then through a Pydantic v2 gate with
-`extra="forbid"` that accepts exactly two valid shapes: a tool workflow with at
-least one step, or a refusal with a message and empty steps. Nothing
-structurally invalid reaches the executor.
-
-**Durable orchestration.** Temporal executes playbooks as durable workflows. If
-a worker crashes mid-remediation, Temporal replays from the last completed
-activity rather than restarting the whole workflow. Destructive actions
-(rollback, cordon, drain, delete) route through a Slack approval activity that
-awaits a signal, which can pause for minutes or hours without polling.
-
-**Human-in-the-loop governance.** Every destructive action requires explicit
-Slack approval. Every step emits a record to Postgres for audit. Every workflow
-is versioned and immutable once executed. A per-project kill switch stops all
-automated remediation instantly.
-
-**Real-time UI.** Incident state, workflow progress, and approval requests
-stream to the frontend over JWT-authenticated WebSockets backed by Redis pub/sub.
-
-**Production-grade infra.** Helm chart with 21 templates (API, workers,
-classifier, frontend, Temporal, Postgres, Redis, ingress, RBAC, secrets).
-Terraform modules for GCP. Three values files for local, GCP full, and GCP
-quick-start deployments. CI authenticates via Workload Identity Federation — no
-service account keys.
-
----
-
-## Runtime flow
-
-```mermaid
-sequenceDiagram
-    participant K as Kubernetes Pod
-    participant Fb as Fluent Bit
-    participant R as Redis streams
-    participant W as WindowWorker
-    participant C as Classifier
-    participant Cr as CorrelationWorker
-    participant T as Temporal
-    participant S as Slack
-    participant UI as Frontend
-
-    K->>Fb: emits logs
-    Fb->>R: normalized_logs stream
-    R->>W: pull window
-    W->>C: POST /predict_anomaly
-    C-->>W: label + confidence
-    W->>R: classified_events
-    R->>Cr: consume
-    Cr->>Cr: dedup + cooldown + rule lookup
-    Cr->>T: start workflow
-    T->>T: execute activities
-    T->>S: approval request (destructive only)
-    S-->>T: approved / denied signal
-    T->>K: kubectl scale / rollback / etc
-    T->>UI: pubsub event
-    UI-->>UI: live incident update
-```
-
----
-
-## The two models
-
-| | Track A — Trigger Engine | Track B — Generative Architect |
-|---|---|---|
-| Base model | `roberta-base` | `Qwen2.5-1.5B-Instruct` |
-| Task | Classify a 5-min log window into an anomaly class | Turn plain English + a tool registry into workflow JSON |
-| Method | Full fine-tune, Focal Loss for class imbalance | QLoRA supervised fine-tuning, assistant-only loss |
-| Training data | DS1 Alibaba, DS2 LogHub → Format A (Parquet) | DS3–DS6 → Format B (ChatML JSONL) |
-| Tracking | MLflow | Weights & Biases |
-| Tuning | Optuna TPE sweep | W&B sweeps |
-| Served by | `inference/ClassifierModel` (`:8001`) | `inference/GeneratorModel` (vLLM proxy) |
-| Code | [`model-training/track_a_classifier`](model-training/track_a_classifier) | [`model-training/track_b_architect`](model-training/track_b_architect) |
-
-Track A optimises for **macro F1 and per-class recall**, not accuracy — the
-label distribution is dominated by `Normal`, and a model that never fires is
-useless as a trigger engine. Focal Loss with `gamma=2.0` and per-class `alpha`
-weights forces the gradient onto the rare classes.
-
-Track B runs the same commands on every platform: the pipeline detects the
-device at startup and routes to bitsandbytes 4-bit + PEFT on CUDA, `mlx-lm` on
-Apple Silicon, or fp32 on CPU.
-
----
-
-## The data pipeline
-
-Six source datasets feed the two training formats. Airflow is the sole
-orchestrator; DVC handles data versioning only; Ray provides distributed
-processing inside each task.
-
-| # | Dataset | Track | Source |
-|---|---------|-------|--------|
-| DS1 | Alibaba Cluster Trace 2017 | A | Cluster telemetry CSVs |
-| DS2 | LogHub (Linux, Hadoop, HDFS, Spark, HPC) | A | LogPAI |
-| DS3 | StackOverflow MLOps Q&A | B | Stack Exchange API |
-| DS4 | Synthetic MLOps scenarios | B | Google Gemini 2.5 Flash |
-| DS5 | Glaive function calling v2 | B | HuggingFace Hub |
-| DS6 | The Stack (IaC / YAML sub-corpus) | B | HuggingFace Hub |
-
-Every dataset DAG follows the same shape:
-
-```
-acquire_data ──► preprocess_data ──► validate_schema ──► schema_stats
-                                                              │
-                                                              ▼
-      dvc_version ◄── export_to_interim ◄── bias_detection ◄── detect_anomalies
-```
-
-`acquire_data` is self-contained — if raw data is missing it acquires it based
-on `PIPELINE_DATA_MODE`:
-
-- `dummy` — generate synthetic data offline (fast, no network, for E2E tests)
-- `sample` — download a capped subset from the real source
-- `full` — download the complete dataset (API tokens required)
-
-Full details in [`data-pipeline/README.md`](data-pipeline/README.md).
-
----
-
-## API overview
-
-The FastAPI app in [`backend/main_api.py`](backend/main_api.py) mounts ten
-routers under `/api`. Every route except login, refresh and the two webhooks
-requires a JWT bearer token. With the stack running, the full interactive
-reference is at http://localhost:8000/docs.
-
-| Prefix | Endpoints | Purpose |
-|--------|-----------|---------|
-| `/api/auth` | `POST /login`, `POST /refresh`, `GET /me`, `POST /register` (admin only) | JWT login and user management |
-| `/api/projects` | CRUD on `/` and `/{project_id}` | Projects that group playbooks |
-| `/api/playbooks` | CRUD on `/` and `/{playbook_id}`; `POST /{id}/versions`, `GET /{id}/versions/{version_id}`, `PATCH /{id}/versions/{version_id}/status` | Playbooks, their versions and version status changes |
-| `/api/rules` | CRUD on `/` and `/{rule_id}`; `GET /trigger-rules` | Alert and trigger rules |
-| `/api/tools` | CRUD on `/` and `/{tool_id}` | The tool registry that playbook steps call |
-| `/api/incidents` | `GET /`, `GET /stats`, `GET`/`PATCH /{incident_id}`, `POST /{id}/acknowledge`, `POST /{id}/resolve`, `GET /{id}/events`, `GET /{id}/workflow` | The incident lifecycle and audit trail |
-| `/api/workflows` | `GET /`, `GET /{workflow_id}`, `POST /{workflow_id}/signal`, `POST /{workflow_id}/cancel` | Running Temporal workflows, including approval signals |
-| `/api/design` | `POST /rag_search`, `POST /generate_workflow`, `POST /validate_workflow` | Generating a playbook from plain English |
-| `/api/clusters` | `GET /{cluster}/namespaces`, `GET /{cluster}/namespaces/{ns}/resources` | Browsing Kubernetes resources |
-| `/api/webhooks` | `POST /alertmanager`, `POST /ingest/otlp` | Inbound alerts and logs |
-
-The app also serves `GET /health` and the WebSocket `/api/ws/incidents`, which
-streams live incident updates and authenticates with the same JWT.
-
-The two webhooks are called by Alertmanager and Fluent Bit rather than by users.
-When `AUTOMEND_WEBHOOK_TOKEN` is set, both require
-`Authorization: Bearer <token>`; the callers' configs in
-[`infra/alertmanager/`](infra/alertmanager/) and
-[`examples/fluentbit.yaml`](examples/fluentbit.yaml) have commented-out lines
-for it. When the variable is empty they accept any request, so set it on any
-deployment that's reachable from outside the cluster.
-
----
-
-## Database schema
-
-Postgres with the `pgvector` extension. The tables are defined in
-[`backend/app/models/db.py`](backend/app/models/db.py) and created by the
-Alembic migrations in [`backend/alembic/versions/`](backend/alembic/versions/).
-
-```mermaid
-erDiagram
-    projects ||--o{ playbooks : contains
-    playbooks ||--o{ playbook_versions : "is versioned as"
-    playbook_versions ||--o{ trigger_rules : "is triggered by"
-    playbook_versions |o--o{ incidents : "remediates"
-    incidents ||--o{ incident_events : records
-    incidents |o--o{ classifier_outputs : "is classified by"
-    incidents ||--o{ approval_requests : "waits on"
-```
-
-The diagram shows foreign-key relationships only. Four more tables stand on
-their own: `users`, `tools`, `alert_rules` and `model_feedback`.
-
----
-
-## Running locally
+Start here if you want to explore the application rather than train the models or deploy to the cloud. Docker Compose starts the required local services. Database migrations and initial user creation are separate steps.
 
 ### Prerequisites
 
@@ -456,7 +434,7 @@ Then sign in at http://localhost:3000 with the email and password you passed.
 | Prometheus | http://localhost:9090 |
 
 To trigger a synthetic failure on a cluster where AutoMend is deployed with
-Helm (see [Deployment](#deployment)):
+Helm (see [Cloud deployment](#10-cloud-deployment)):
 
 ```bash
 kubectl apply -f examples/fluentbit.yaml
@@ -512,9 +490,9 @@ cp .env.example .env          # PIPELINE_DATA_MODE=dummy needs no credentials
 docker compose up -d          # Airflow + Ray + Postgres
 ```
 
----
+## 10. Cloud deployment
 
-## Deployment
+Terraform creates cloud resources; Helm installs the application on Kubernetes; GitHub Actions builds and deploys application images. These tools serve different purposes.
 
 The system targets Google Kubernetes Engine. Terraform provisions GKE, Cloud SQL
 Postgres with pgvector, Memorystore Redis, Artifact Registry, and External
@@ -586,9 +564,130 @@ Walkthroughs: [`docs/deployment-gcp.md`](docs/deployment-gcp.md) ·
 [`infra/terraform/README.md`](infra/terraform/README.md) ·
 [`docs/generator-gcp-deployment.md`](docs/generator-gcp-deployment.md)
 
----
+## 11. Developer reference
 
-## Testing
+The following sections are useful when modifying or integrating with AutoMend. They are not prerequisites for understanding the product.
+
+### Key features
+
+**Event-driven trigger engine.** Ingests alerts from Alertmanager and structured
+logs shipped by Fluent Bit into Redis streams. A windowed classifier runs a
+RoBERTa model against 5-minute windows of normalized logs to detect anomalies
+across 7 training classes, translated to 14 operational labels through a
+log-pattern-aware refinement shim.
+
+**Generative Architect.** A chat interface backed by a fine-tuned Qwen 2.5 1.5B
+model that takes plain English and emits workflow JSON against a fixed tool
+registry. Every output passes through a 5-stage JSON repair pipeline for
+truncated or malformed responses, then through a Pydantic v2 gate with
+`extra="forbid"` that accepts exactly two valid shapes: a tool workflow with at
+least one step, or a refusal with a message and empty steps. Nothing
+structurally invalid reaches the executor.
+
+**Durable orchestration.** Temporal executes playbooks as durable workflows. If
+a worker crashes mid-remediation, Temporal replays from the last completed
+activity rather than restarting the whole workflow. An approval step routes
+through a Slack approval activity that awaits a signal, which can pause for
+minutes or hours without polling.
+
+**Human-in-the-loop governance.** Tools carry a side-effect level, and the
+designer warns when a write or destructive step isn't preceded by an approval
+step. Every step emits a record to Postgres for audit. Every workflow
+is versioned and immutable once executed. A per-project kill switch stops all
+automated remediation instantly.
+
+**Real-time UI.** Incident state, workflow progress, and approval requests
+stream to the frontend over JWT-authenticated WebSockets backed by Redis pub/sub.
+
+**Production-grade infra.** Helm chart with 21 templates (API, workers,
+classifier, frontend, Temporal, Postgres, Redis, ingress, RBAC, secrets).
+Terraform modules for GCP. Three values files for local, GCP full, and GCP
+quick-start deployments. CI authenticates via Workload Identity Federation — no
+service account keys.
+
+### API overview
+
+The FastAPI app in [`backend/main_api.py`](backend/main_api.py) mounts ten
+routers under `/api`. Every route except login, refresh and the two webhooks
+requires a JWT bearer token. With the stack running, the full interactive
+reference is at http://localhost:8000/docs.
+
+| Prefix | Endpoints | Purpose |
+|--------|-----------|---------|
+| `/api/auth` | `POST /login`, `POST /refresh`, `GET /me`, `POST /register` (admin only) | JWT login and user management |
+| `/api/projects` | CRUD on `/` and `/{project_id}` | Projects that group playbooks |
+| `/api/playbooks` | CRUD on `/` and `/{playbook_id}`; `POST /{id}/versions`, `GET /{id}/versions/{version_id}`, `PATCH /{id}/versions/{version_id}/status` | Playbooks, their versions and version status changes |
+| `/api/rules` | CRUD on `/` and `/{rule_id}`; `GET /trigger-rules` | Alert and trigger rules |
+| `/api/tools` | CRUD on `/` and `/{tool_id}` | The tool registry that playbook steps call |
+| `/api/incidents` | `GET /`, `GET /stats`, `GET`/`PATCH /{incident_id}`, `POST /{id}/acknowledge`, `POST /{id}/resolve`, `GET /{id}/events`, `GET /{id}/workflow` | The incident lifecycle and audit trail |
+| `/api/workflows` | `GET /`, `GET /{workflow_id}`, `POST /{workflow_id}/signal`, `POST /{workflow_id}/cancel` | Running Temporal workflows, including approval signals |
+| `/api/design` | `POST /rag_search`, `POST /generate_workflow`, `POST /validate_workflow` | Generating a playbook from plain English |
+| `/api/clusters` | `GET /{cluster}/namespaces`, `GET /{cluster}/namespaces/{ns}/resources` | Browsing Kubernetes resources |
+| `/api/webhooks` | `POST /alertmanager`, `POST /ingest/otlp` | Inbound alerts and logs |
+
+The app also serves `GET /health` and the WebSocket `/api/ws/incidents`, which
+streams live incident updates and authenticates with the same JWT.
+
+The two webhooks are called by Alertmanager and Fluent Bit rather than by users.
+When `AUTOMEND_WEBHOOK_TOKEN` is set, both require
+`Authorization: Bearer <token>`; the callers' configs in
+[`infra/alertmanager/`](infra/alertmanager/) and
+[`examples/fluentbit.yaml`](examples/fluentbit.yaml) have commented-out lines
+for it. When the variable is empty they accept any request, so set it on any
+deployment that's reachable from outside the cluster.
+
+### Database schema
+
+Postgres with the `pgvector` extension. The tables are defined in
+[`backend/app/models/db.py`](backend/app/models/db.py) and created by the
+Alembic migrations in [`backend/alembic/versions/`](backend/alembic/versions/).
+
+```mermaid
+erDiagram
+    projects ||--o{ playbooks : contains
+    playbooks ||--o{ playbook_versions : "is versioned as"
+    playbook_versions ||--o{ trigger_rules : "is triggered by"
+    playbook_versions |o--o{ incidents : "remediates"
+    incidents ||--o{ incident_events : records
+    incidents |o--o{ classifier_outputs : "is classified by"
+    incidents ||--o{ approval_requests : "waits on"
+```
+
+The diagram shows foreign-key relationships only. Four more tables stand on
+their own: `users`, `tools`, `alert_rules` and `model_feedback`.
+
+### Runtime flow
+
+```mermaid
+sequenceDiagram
+    participant K as Kubernetes Pod
+    participant Fb as Fluent Bit
+    participant R as Redis streams
+    participant W as WindowWorker
+    participant C as Classifier
+    participant Cr as CorrelationWorker
+    participant T as Temporal
+    participant S as Slack
+    participant UI as Frontend
+
+    K->>Fb: emits logs
+    Fb->>R: normalized_logs stream
+    R->>W: pull window
+    W->>C: POST /predict_anomaly
+    C-->>W: label + confidence
+    W->>R: classified_events
+    R->>Cr: consume
+    Cr->>Cr: dedup + cooldown + rule lookup
+    Cr->>T: start workflow
+    T->>T: execute activities
+    T->>S: approval request (if the playbook has an approval step)
+    S-->>T: approved / denied signal
+    T->>K: kubectl scale / rollback / etc
+    T->>UI: pubsub event
+    UI-->>UI: live incident update
+```
+
+### Testing
 
 Coverage spans unit, integration, and end-to-end levels.
 
@@ -629,7 +728,7 @@ Note the port: the tests expect Redis on **6380**, while
 `infra/docker-compose.yml` publishes it on 6379. CI maps the service container
 to 6380 to match the tests.
 
-### In CI
+#### In CI
 
 [`.github/workflows/test.yaml`](.github/workflows/test.yaml) runs backend,
 inference, infra and frontend as parallel jobs on every push and PR, with real
@@ -641,9 +740,7 @@ Ray and is much slower than the rest combined.
 before, so there is an existing backlog; the workflow documents what to clear
 before making them blocking.
 
----
-
-## Troubleshooting
+### Troubleshooting
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
@@ -659,32 +756,7 @@ before making them blocking.
 | `pytest` passes but reports hundreds of skipped tests | Postgres or Redis isn't reachable | Start them with `docker compose -f infra/docker-compose.infra.yml up -d`; see the Redis port note in [Testing](#testing) |
 | WebSocket closes with code 1008 | Missing or invalid JWT | Sign in again to get a fresh token |
 
----
-
-## Roadmap
-
-These items come from gaps already documented in the repository:
-
-- **Make lint and type-check blocking.** `ruff` and `mypy` run as advisory CI
-  steps because of an existing backlog;
-  [`test.yaml`](.github/workflows/test.yaml) lists what to clear first.
-- **Serve the trained classifier.** The local stack and the default
-  configuration use the rule-based stub (`/classify`). Switching to the RoBERTa
-  service means setting `AUTOMEND_CLASSIFIER_ENDPOINT=/predict_anomaly`; the
-  GCS weight-loading path is already in place.
-- **Widen the classifier taxonomy.** The model trains on 7 classes, and a shim
-  maps them to 14 operational labels. Training on all 14 needs labelled data
-  that doesn't exist yet.
-- **Close the Track B evaluation gaps.** The dataset slice, an error-taxonomy
-  slice, perturbation-by-slice analysis and W&B logging for robustness runs are
-  listed in
-  [§39 of the Track B training guide](docs/training/track-b-training-guide.md#39-known-gaps--planned-work).
-- **Optionally move to Temporal Cloud.** The GCP Helm values still run Temporal
-  inside the cluster.
-
----
-
-## Design decisions worth calling out
+### Design decisions worth calling out
 
 **Temporal instead of a task queue.** Remediation workflows pause for human
 approval — sometimes for hours. A Celery worker holding a thread open for that
@@ -716,7 +788,26 @@ then splits those into the fourteen operational labels the playbooks bind to.
 Widening the taxonomy in the model itself would have meant labelling data that
 doesn't exist yet.
 
----
+### Roadmap
+
+These items come from gaps already documented in the repository:
+
+- **Make lint and type-check blocking.** `ruff` and `mypy` run as advisory CI
+  steps because of an existing backlog;
+  [`test.yaml`](.github/workflows/test.yaml) lists what to clear first.
+- **Serve the trained classifier.** The local stack and the default
+  configuration use the rule-based stub (`/classify`). Switching to the RoBERTa
+  service means setting `AUTOMEND_CLASSIFIER_ENDPOINT=/predict_anomaly`; the
+  GCS weight-loading path is already in place.
+- **Widen the classifier taxonomy.** The model trains on 7 classes, and a shim
+  maps them to 14 operational labels. Training on all 14 needs labelled data
+  that doesn't exist yet.
+- **Close the Track B evaluation gaps.** The dataset slice, an error-taxonomy
+  slice, perturbation-by-slice analysis and W&B logging for robustness runs are
+  listed in
+  [§39 of the Track B training guide](docs/training/track-b-training-guide.md#39-known-gaps--planned-work).
+- **Optionally move to Temporal Cloud.** The GCP Helm values still run Temporal
+  inside the cluster.
 
 ## Documentation map
 
@@ -734,8 +825,6 @@ doesn't exist yet.
 | [`model-training/README.md`](model-training/README.md) | How the two tracks relate and how to run them |
 | [`infra/terraform/README.md`](infra/terraform/README.md) | GCP modules, variables, outputs |
 
----
-
 ## Team
 
 AutoMend was built by a team of graduate students at **Northeastern University**
@@ -749,8 +838,7 @@ Contributions are documented in the commit history. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how the repo is organised and how to
 work in it.
 
----
-
 ## License
 
 [MIT](LICENSE)
+
