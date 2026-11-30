@@ -36,9 +36,13 @@ workflow, and pages a human only when the system isn't sure.
 - [Runtime flow](#runtime-flow)
 - [The two models](#the-two-models)
 - [The data pipeline](#the-data-pipeline)
+- [API overview](#api-overview)
+- [Database schema](#database-schema)
 - [Running locally](#running-locally)
 - [Deployment](#deployment)
 - [Testing](#testing)
+- [Troubleshooting](#troubleshooting)
+- [Roadmap](#roadmap)
 - [Design decisions worth calling out](#design-decisions-worth-calling-out)
 - [Documentation map](#documentation-map)
 - [Team](#team)
@@ -344,19 +348,95 @@ Full details in [`data-pipeline/README.md`](data-pipeline/README.md).
 
 ---
 
+## API overview
+
+The FastAPI app in [`backend/main_api.py`](backend/main_api.py) mounts ten
+routers under `/api`. Every route except login, refresh and the two webhooks
+requires a JWT bearer token. With the stack running, the full interactive
+reference is at http://localhost:8000/docs.
+
+| Prefix | Endpoints | Purpose |
+|--------|-----------|---------|
+| `/api/auth` | `POST /login`, `POST /refresh`, `GET /me`, `POST /register` (admin only) | JWT login and user management |
+| `/api/projects` | CRUD on `/` and `/{project_id}` | Projects that group playbooks |
+| `/api/playbooks` | CRUD on `/` and `/{playbook_id}`; `POST /{id}/versions`, `GET /{id}/versions/{version_id}`, `PATCH /{id}/versions/{version_id}/status` | Playbooks, their versions and version status changes |
+| `/api/rules` | CRUD on `/` and `/{rule_id}`; `GET /trigger-rules` | Alert and trigger rules |
+| `/api/tools` | CRUD on `/` and `/{tool_id}` | The tool registry that playbook steps call |
+| `/api/incidents` | `GET /`, `GET /stats`, `GET`/`PATCH /{incident_id}`, `POST /{id}/acknowledge`, `POST /{id}/resolve`, `GET /{id}/events`, `GET /{id}/workflow` | The incident lifecycle and audit trail |
+| `/api/workflows` | `GET /`, `GET /{workflow_id}`, `POST /{workflow_id}/signal`, `POST /{workflow_id}/cancel` | Running Temporal workflows, including approval signals |
+| `/api/design` | `POST /rag_search`, `POST /generate_workflow`, `POST /validate_workflow` | Generating a playbook from plain English |
+| `/api/clusters` | `GET /{cluster}/namespaces`, `GET /{cluster}/namespaces/{ns}/resources` | Browsing Kubernetes resources |
+| `/api/webhooks` | `POST /alertmanager`, `POST /ingest/otlp` | Inbound alerts and logs |
+
+The app also serves `GET /health` and the WebSocket `/api/ws/incidents`, which
+streams live incident updates and authenticates with the same JWT.
+
+---
+
+## Database schema
+
+Postgres with the `pgvector` extension. The tables are defined in
+[`backend/app/models/db.py`](backend/app/models/db.py) and created by the
+Alembic migrations in [`backend/alembic/versions/`](backend/alembic/versions/).
+
+```mermaid
+erDiagram
+    projects ||--o{ playbooks : contains
+    playbooks ||--o{ playbook_versions : "is versioned as"
+    playbook_versions ||--o{ trigger_rules : "is triggered by"
+    playbook_versions |o--o{ incidents : "remediates"
+    incidents ||--o{ incident_events : records
+    incidents |o--o{ classifier_outputs : "is classified by"
+    incidents ||--o{ approval_requests : "waits on"
+```
+
+The diagram shows foreign-key relationships only. Four more tables stand on
+their own: `users`, `tools`, `alert_rules` and `model_feedback`.
+
+---
+
 ## Running locally
 
-Requires Docker Desktop with 8+ GB allocated.
+### Prerequisites
+
+| Needed for | Tool |
+|------------|------|
+| The local stack | Docker Desktop (or Docker Engine + Compose v2) with **8+ GB** of memory allocated |
+| Running backend tests outside Docker | Python **3.11+** |
+| Running frontend tests outside Docker | Node.js **22** (the version CI uses) |
+| The synthetic-failure demo | A Kubernetes cluster with AutoMend deployed through Helm, plus `kubectl` |
+| Deploying to GCP | `gcloud`, Terraform, Helm |
+
+### Start the stack
 
 ```bash
 git clone https://github.com/sgsriram25/automend.git
-cd automend/infra
+cd automend
+
+# Optional: API keys for workflow generation, embeddings and Slack.
+# The API image copies backend/ (including .env), so create it before building.
+cp backend/.env.example backend/.env
+
+cd infra
 docker compose up -d --build
 ```
 
 That starts Postgres with pgvector, Redis, Temporal, Temporal UI, Prometheus,
 Alertmanager, Loki, Grafana, the FastAPI API, the three workers, the classifier,
 and the frontend.
+
+The compose stack does **not** run migrations or create a user. Do that once,
+from the `infra/` directory, after the containers are up:
+
+```bash
+docker compose exec api alembic upgrade head
+docker compose exec -e ADMIN_EMAIL=admin@local -e ADMIN_PASSWORD=change-me \
+  api python scripts/bootstrap_admin.py
+docker compose exec api python scripts/seed_tools.py
+docker compose exec api python scripts/seed_rules.py
+```
+
+Then sign in at http://localhost:3000 with the email and password you passed.
 
 | Service | URL |
 |---------|-----|
@@ -366,21 +446,53 @@ and the frontend.
 | Grafana | http://localhost:3001 (admin / admin) |
 | Prometheus | http://localhost:9090 |
 
-To trigger a synthetic failure:
+To trigger a synthetic failure on a cluster where AutoMend is deployed with
+Helm (see [Deployment](#deployment)):
 
 ```bash
+kubectl apply -f examples/fluentbit.yaml
 kubectl apply -f examples/crashing-ml.yaml
 ```
 
 That drops a pod emitting realistic CUDA out-of-memory log patterns every two
-seconds. Fluent Bit ships them to Redis, the WindowWorker classifies them, and
-the CorrelationWorker binds the incident to the GPU remediation playbook.
+seconds. Fluent Bit posts them to the API's `/api/webhooks/ingest/otlp`
+endpoint at `automend-api.automend.svc.cluster.local:8000`, the API pushes them
+onto a Redis stream, the WindowWorker classifies them, and the
+CorrelationWorker binds the incident to the GPU remediation playbook. The
+Fluent Bit config targets that in-cluster service name, so this demo does not
+work against the plain Docker Compose stack.
 
-To run just the infrastructure dependencies without the app services:
+To run just the infrastructure dependencies without the app services, from the
+repository root:
 
 ```bash
 docker compose -f infra/docker-compose.infra.yml up -d
 ```
+
+### Environment variables
+
+The backend reads settings from `backend/.env` and from the environment, using
+the `AUTOMEND_` prefix. [`backend/.env.example`](backend/.env.example) lists
+every variable with a placeholder, and
+[`backend/app/config.py`](backend/app/config.py) holds the defaults.
+
+| Group | Variables | Notes |
+|-------|-----------|-------|
+| App | `AUTOMEND_APP_ENV`, `AUTOMEND_DEBUG`, `AUTOMEND_LOG_LEVEL` | |
+| Postgres | `AUTOMEND_POSTGRES_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_DB` | Compose sets the host to the `postgres` service |
+| Redis | `AUTOMEND_REDIS_HOST`, `AUTOMEND_REDIS_PORT` | Compose sets the host to the `redis` service |
+| Temporal | `AUTOMEND_TEMPORAL_SERVER_URL` | |
+| Classifier (Model 1) | `AUTOMEND_CLASSIFIER_SERVICE_URL`, `AUTOMEND_CLASSIFIER_ENDPOINT` | `/classify` for the bundled stub, `/predict_anomaly` for the RoBERTa service |
+| Architect (Model 2) | `AUTOMEND_ARCHITECT_PROVIDER`, `_API_KEY`, `_API_BASE_URL`, `_MODEL`, `_LOCAL_ENDPOINT` | Provider is `anthropic` or `gemini` (both need an API key), or `local` (the Qwen vLLM proxy in `inference/GeneratorModel`). The GCP Helm values use `gemini` |
+| Embeddings | `AUTOMEND_EMBEDDING_API_KEY`, `_API_BASE_URL`, `_MODEL`, `_DIMENSIONS` | Used by the design-time RAG search |
+| Prometheus | `AUTOMEND_PROMETHEUS_URL` | |
+| Integrations | `AUTOMEND_SLACK_BOT_TOKEN`, `AUTOMEND_PAGERDUTY_*`, `AUTOMEND_JIRA_*` | Optional; only needed by workflows that use them |
+| Auth | `AUTOMEND_JWT_SECRET` | Defaults to `change-me-in-production`; always set it outside local development |
+
+The other components have their own templates:
+[`data-pipeline/.env.example`](data-pipeline/.env.example),
+[`inference/GeneratorModel/.env.example`](inference/GeneratorModel/.env.example)
+and [`model-training/.env.example`](model-training/.env.example).
 
 ### The data pipeline separately
 
@@ -413,6 +525,52 @@ to `main`. Authentication uses Workload Identity Federation, so no service
 account keys are stored in GitHub. Those four images cover all six app
 deployments — the classifier reuses the worker image and the migration job
 reuses the API image.
+
+```mermaid
+flowchart TB
+    subgraph CI["GitHub Actions"]
+        BD["build-and-deploy.yaml"]
+    end
+
+    subgraph GCP["Google Cloud (provisioned by Terraform)"]
+        AR["Artifact Registry<br/>api, worker, frontend images"]
+        SM["Secret Manager"]
+        GCS["GCS model bucket<br/>classifier + architect weights"]
+        SQL[("Cloud SQL<br/>Postgres + pgvector")]
+        MR[("Memorystore<br/>Redis")]
+
+        subgraph GKE["GKE cluster (deployed by Helm)"]
+            ING["Ingress<br/>/api → API, / → frontend"]
+            FE["Frontend"]
+            API["API"]
+            MIG["Migrations job"]
+            WW["Window worker"]
+            CW["Correlation worker"]
+            TW["Temporal worker"]
+            CLS["Classifier"]
+            TMP["Temporal (in-cluster)"]
+            ES["External Secrets"]
+        end
+    end
+
+    BD -->|"push images"| AR
+    BD -->|"helm upgrade"| GKE
+    AR --> GKE
+    ING --> FE
+    ING --> API
+    API --> SQL
+    API --> MR
+    MIG --> SQL
+    WW --> MR
+    WW --> CLS
+    CW --> MR
+    CW --> TMP
+    TW --> TMP
+    TW --> SQL
+    ES -->|"syncs app secrets"| SM
+    GCS -.->|"init containers pull weights"| CLS
+    GCS -.->|"init containers pull weights"| API
+```
 
 Walkthroughs: [`docs/deployment-gcp.md`](docs/deployment-gcp.md) ·
 [`infra/terraform/README.md`](infra/terraform/README.md) ·
@@ -472,6 +630,46 @@ Ray and is much slower than the rest combined.
 `ruff` and `mypy` run as **advisory** steps. They were never wired into CI
 before, so there is an existing backlog; the workflow documents what to clear
 before making them blocking.
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| You can't sign in on a fresh local stack | Compose doesn't run migrations or create a user | Run the `alembic upgrade head` and `bootstrap_admin.py` commands in [Start the stack](#start-the-stack) |
+| API errors mentioning missing tables or relations | Migrations haven't been applied | `docker compose exec api alembic upgrade head` from `infra/` |
+| Generating a workflow from plain English fails | No architect API key, or the provider and key don't match | Set `AUTOMEND_ARCHITECT_PROVIDER` and `AUTOMEND_ARCHITECT_API_KEY` in `backend/.env`, then rebuild with `docker compose up -d --build` |
+| RAG search in the designer returns errors | No embeddings key | Set `AUTOMEND_EMBEDDING_API_KEY` in `backend/.env` and rebuild |
+| Changes to `backend/.env` have no effect | The API and worker images copy `.env` at build time | Rebuild with `docker compose up -d --build` |
+| `docker compose up` reports `port is already allocated` | Another process holds one of 3000, 3001, 3100, 5432, 6379, 7233, 8000, 8001, 8080, 9090 or 9093 | Stop the other process, or change the host port in [`infra/docker-compose.yml`](infra/docker-compose.yml) |
+| Containers restart or get killed | Docker has too little memory | Give Docker Desktop at least 8 GB |
+| `examples/crashing-ml.yaml` runs but no incident appears | Fluent Bit posts to the in-cluster service `automend-api.automend.svc.cluster.local`, which only exists in a Helm deployment | Deploy with Helm and apply [`examples/fluentbit.yaml`](examples/fluentbit.yaml) first |
+| `pytest` passes but reports hundreds of skipped tests | Postgres or Redis isn't reachable | Start them with `docker compose -f infra/docker-compose.infra.yml up -d`; see the Redis port note in [Testing](#testing) |
+| WebSocket closes with code 1008 | Missing or invalid JWT | Sign in again to get a fresh token |
+
+---
+
+## Roadmap
+
+These items come from gaps already documented in the repository:
+
+- **Make lint and type-check blocking.** `ruff` and `mypy` run as advisory CI
+  steps because of an existing backlog;
+  [`test.yaml`](.github/workflows/test.yaml) lists what to clear first.
+- **Serve the trained classifier.** The local stack and the default
+  configuration use the rule-based stub (`/classify`). Switching to the RoBERTa
+  service means setting `AUTOMEND_CLASSIFIER_ENDPOINT=/predict_anomaly`; the
+  GCS weight-loading path is already in place.
+- **Widen the classifier taxonomy.** The model trains on 7 classes, and a shim
+  maps them to 14 operational labels. Training on all 14 needs labelled data
+  that doesn't exist yet.
+- **Close the Track B evaluation gaps.** The dataset slice, an error-taxonomy
+  slice, perturbation-by-slice analysis and W&B logging for robustness runs are
+  listed in
+  [§39 of the Track B training guide](docs/training/track-b-training-guide.md#39-known-gaps--planned-work).
+- **Optionally move to Temporal Cloud.** The GCP Helm values still run Temporal
+  inside the cluster.
 
 ---
 
