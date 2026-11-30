@@ -110,6 +110,10 @@ class Settings(BaseSettings):
     jwt_secret: str = "change-me-in-production"
     jwt_expiry_minutes: int = 60
     jwt_refresh_expiry_days: int = 7
+    # Shared secret for the inbound webhooks (/api/webhooks/*). When set,
+    # callers must send `Authorization: Bearer <token>`. Empty = no check,
+    # which keeps the local compose stack working out of the box.
+    webhook_token: str = ""
 
     # === Window Worker ===
     window_size_seconds: int = 300  # 5 minutes

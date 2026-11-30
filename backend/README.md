@@ -42,7 +42,7 @@ backend/
 │   ├── config.py     Pydantic settings, all AUTOMEND_-prefixed env vars
 │   └── dependencies.py
 ├── alembic/          5 migrations
-├── scripts/          bootstrap_admin, seed_data, seed_rules, seed_tools
+├── scripts/          bootstrap_admin, seed_tools, seed_rules (+ seed_data defaults)
 └── tests/            30 files, 533 test functions (incl. 3 e2e suites)
 ```
 
@@ -71,11 +71,14 @@ playbooks.
 
 ```bash
 alembic upgrade head          # apply migrations
-python scripts/bootstrap_admin.py
-python scripts/seed_tools.py
-python scripts/seed_rules.py
-python scripts/seed_data.py   # demo projects, playbooks, incidents
+ADMIN_EMAIL=admin@local ADMIN_PASSWORD=change-me python scripts/bootstrap_admin.py
+python scripts/seed_tools.py  # default tool registry
+python scripts/seed_rules.py  # default alert rules
 ```
+
+`scripts/seed_data.py` is not a script to run. It holds the `DEFAULT_TOOLS` and
+`DEFAULT_ALERT_RULES` lists that `seed_tools.py` and `seed_rules.py` insert, kept
+in a separate module so `tests/test_seed.py` can check them without a database.
 
 ---
 

@@ -19,6 +19,10 @@ receivers:
       - url: "http://host.docker.internal:8000/api/webhooks/alertmanager"
         send_resolved: true
         max_alerts: 50
+        # Uncomment when the API sets AUTOMEND_WEBHOOK_TOKEN:
+        # http_config:
+        #   authorization:
+        #     credentials: "<webhook-token>"
 
 inhibit_rules:
   - source_match:

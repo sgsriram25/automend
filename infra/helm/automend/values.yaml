@@ -150,6 +150,7 @@ secrets:
     slackBotToken: ""
     pagerDutyToken: ""
     jiraApiToken: ""
+    webhookToken: ""              # Bearer token for /api/webhooks/*; empty = no check
 
 # -----------------------------------------------------------------------------
 # External Secrets Operator integration (Task 12.6)
@@ -186,6 +187,10 @@ externalSecrets:
   # credential (JWT, Gemini, Slack, etc.). Matches Terraform output
   # `app_secrets_prefix`.
   secretPrefix: ""
+  # Also pull `${secretPrefix}-webhook-token` into AUTOMEND_WEBHOOK_TOKEN.
+  # Off by default so existing deployments keep syncing; turn it on after
+  # `terraform apply` has created that secret and you've set its value.
+  webhookToken: false
 
 # =============================================================================
 # WORKLOAD COMPONENTS

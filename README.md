@@ -371,6 +371,14 @@ reference is at http://localhost:8000/docs.
 The app also serves `GET /health` and the WebSocket `/api/ws/incidents`, which
 streams live incident updates and authenticates with the same JWT.
 
+The two webhooks are called by Alertmanager and Fluent Bit rather than by users.
+When `AUTOMEND_WEBHOOK_TOKEN` is set, both require
+`Authorization: Bearer <token>`; the callers' configs in
+[`infra/alertmanager/`](infra/alertmanager/) and
+[`examples/fluentbit.yaml`](examples/fluentbit.yaml) have commented-out lines
+for it. When the variable is empty they accept any request, so set it on any
+deployment that's reachable from outside the cluster.
+
 ---
 
 ## Database schema
@@ -414,7 +422,8 @@ git clone https://github.com/sgsriram25/automend.git
 cd automend
 
 # Optional: API keys for workflow generation, embeddings and Slack.
-# The API image copies backend/ (including .env), so create it before building.
+# Compose passes this file to the backend containers at runtime; it is never
+# copied into the images.
 cp backend/.env.example backend/.env
 
 cd infra
@@ -488,6 +497,7 @@ every variable with a placeholder, and
 | Prometheus | `AUTOMEND_PROMETHEUS_URL` | |
 | Integrations | `AUTOMEND_SLACK_BOT_TOKEN`, `AUTOMEND_PAGERDUTY_*`, `AUTOMEND_JIRA_*` | Optional; only needed by workflows that use them |
 | Auth | `AUTOMEND_JWT_SECRET` | Defaults to `change-me-in-production`; always set it outside local development |
+| Webhooks | `AUTOMEND_WEBHOOK_TOKEN` | Bearer token required on `/api/webhooks/*` when set; empty disables the check. In Helm it's `secrets.values.webhookToken`, or `externalSecrets.webhookToken: true` to pull it from Secret Manager |
 
 The other components have their own templates:
 [`data-pipeline/.env.example`](data-pipeline/.env.example),
@@ -639,9 +649,10 @@ before making them blocking.
 |---------|-------|-----|
 | You can't sign in on a fresh local stack | Compose doesn't run migrations or create a user | Run the `alembic upgrade head` and `bootstrap_admin.py` commands in [Start the stack](#start-the-stack) |
 | API errors mentioning missing tables or relations | Migrations haven't been applied | `docker compose exec api alembic upgrade head` from `infra/` |
-| Generating a workflow from plain English fails | No architect API key, or the provider and key don't match | Set `AUTOMEND_ARCHITECT_PROVIDER` and `AUTOMEND_ARCHITECT_API_KEY` in `backend/.env`, then rebuild with `docker compose up -d --build` |
-| RAG search in the designer returns errors | No embeddings key | Set `AUTOMEND_EMBEDDING_API_KEY` in `backend/.env` and rebuild |
-| Changes to `backend/.env` have no effect | The API and worker images copy `.env` at build time | Rebuild with `docker compose up -d --build` |
+| Generating a workflow from plain English fails | No architect API key, or the provider and key don't match | Set `AUTOMEND_ARCHITECT_PROVIDER` and `AUTOMEND_ARCHITECT_API_KEY` in `backend/.env`, then run `docker compose up -d` from `infra/` |
+| RAG search in the designer returns errors | No embeddings key | Set `AUTOMEND_EMBEDDING_API_KEY` in `backend/.env`, then run `docker compose up -d` from `infra/` |
+| Changes to `backend/.env` have no effect | The containers were started before the file changed | Run `docker compose up -d` from `infra/` to recreate them with the new values |
+| Alertmanager or Fluent Bit gets `401 Invalid or missing webhook token` | `AUTOMEND_WEBHOOK_TOKEN` is set but the caller isn't sending it | Uncomment the token lines in the caller's config and fill in the same value |
 | `docker compose up` reports `port is already allocated` | Another process holds one of 3000, 3001, 3100, 5432, 6379, 7233, 8000, 8001, 8080, 9090 or 9093 | Stop the other process, or change the host port in [`infra/docker-compose.yml`](infra/docker-compose.yml) |
 | Containers restart or get killed | Docker has too little memory | Give Docker Desktop at least 8 GB |
 | `examples/crashing-ml.yaml` runs but no incident appears | Fluent Bit posts to the in-cluster service `automend-api.automend.svc.cluster.local`, which only exists in a Helm deployment | Deploy with Helm and apply [`examples/fluentbit.yaml`](examples/fluentbit.yaml) first |

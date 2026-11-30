@@ -47,6 +47,8 @@ data:
         json_date_key  timestamp
         json_date_format iso8601
         tls            off
+        # Uncomment when the API sets AUTOMEND_WEBHOOK_TOKEN:
+        # Header         Authorization Bearer <webhook-token>
   parsers.conf: |
     [PARSER]
         Name         cri

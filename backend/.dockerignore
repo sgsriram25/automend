@@ -1,0 +1,17 @@
+# Keep secrets and local clutter out of the API, worker and temporal-worker
+# images. Settings reach containers at runtime instead (compose env_file,
+# Helm ConfigMap/Secret).
+.env
+.env.*
+!.env.example
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/

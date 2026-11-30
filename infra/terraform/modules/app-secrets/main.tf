@@ -21,6 +21,13 @@ resource "random_password" "jwt" {
   override_special = "!#$%&*()_-=+[]{}<>:?"
 }
 
+# Bearer token for /api/webhooks/*. Alphanumeric only so it can be pasted into
+# Alertmanager and Fluent Bit config without quoting issues.
+resource "random_password" "webhook" {
+  length  = 48
+  special = false
+}
+
 locals {
   # Map of secret-id-suffix → initial value. Keys must match the ExternalSecret
   # template's `remoteRef.key` names.
@@ -32,6 +39,7 @@ locals {
     "slack-bot-token"       = ""
     "pagerduty-api-key"     = ""
     "jira-api-token"        = ""
+    "webhook-token"         = random_password.webhook.result
   }
 }
 

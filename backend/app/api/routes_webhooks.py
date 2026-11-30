@@ -2,22 +2,48 @@
 
 POST /api/webhooks/alertmanager  — Receive Alertmanager notifications
 POST /api/webhooks/ingest/otlp   — Receive OTLP log export
+
+Both routes are called by machines (Alertmanager, Fluent Bit), not users, so
+they don't use JWT auth. Instead, when ``AUTOMEND_WEBHOOK_TOKEN`` is set, every
+request must carry ``Authorization: Bearer <token>``.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from redis.asyncio import Redis
 
+from app.config import get_settings
 from app.dependencies import get_redis
 from app.domain.keys import build_entity_key
 from app.stores import redis_store as rs
 
-router = APIRouter()
+
+async def verify_webhook_token(request: Request) -> None:
+    """Reject the request unless it carries the configured webhook token.
+
+    No-op when ``webhook_token`` is empty.
+    """
+    expected = get_settings().webhook_token
+    if not expected:
+        return
+    scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not hmac.compare_digest(
+        supplied.strip().encode(), expected.encode()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing webhook token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+router = APIRouter(dependencies=[Depends(verify_webhook_token)])
 
 
 # ---------------------------------------------------------------------------

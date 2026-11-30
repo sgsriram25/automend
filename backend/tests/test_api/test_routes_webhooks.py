@@ -210,3 +210,90 @@ class TestAlertmanagerWebhookIntegration:
             resp = client.post("/api/webhooks/alertmanager", json=payload)
             assert resp.status_code == 200
             assert resp.json() == {"status": "ok", "processed": 2}
+
+
+# ===================================================================
+# Webhook token auth (unit tests, no infra required)
+# ===================================================================
+
+
+class TestWebhookToken:
+    """AUTOMEND_WEBHOOK_TOKEN gates /api/webhooks/* when set."""
+
+    @pytest.fixture
+    def client(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api import routes_webhooks
+        from app.dependencies import get_redis
+
+        async def _noop_stream_add(*args, **kwargs):
+            return "0-0"
+
+        monkeypatch.setattr(routes_webhooks.rs, "stream_add", _noop_stream_add)
+
+        def _set_token(token: str) -> None:
+            monkeypatch.setattr(
+                routes_webhooks,
+                "get_settings",
+                lambda: SimpleNamespace(webhook_token=token),
+            )
+
+        app = FastAPI()
+        app.include_router(routes_webhooks.router, prefix="/api/webhooks")
+        app.dependency_overrides[get_redis] = lambda: object()
+        client = TestClient(app)
+        client.set_token = _set_token
+        return client
+
+    def test_open_when_token_unset(self, client):
+        client.set_token("")
+        r = client.post("/api/webhooks/alertmanager", json={"alerts": []})
+        assert r.status_code == 200
+
+    def test_missing_header_rejected(self, client):
+        client.set_token("s3cret")
+        r = client.post("/api/webhooks/alertmanager", json={"alerts": []})
+        assert r.status_code == 401
+        assert r.headers["www-authenticate"] == "Bearer"
+
+    def test_wrong_token_rejected(self, client):
+        client.set_token("s3cret")
+        r = client.post(
+            "/api/webhooks/alertmanager",
+            json={"alerts": []},
+            headers={"Authorization": "Bearer nope"},
+        )
+        assert r.status_code == 401
+
+    def test_wrong_scheme_rejected(self, client):
+        client.set_token("s3cret")
+        r = client.post(
+            "/api/webhooks/alertmanager",
+            json={"alerts": []},
+            headers={"Authorization": "Basic s3cret"},
+        )
+        assert r.status_code == 401
+
+    def test_correct_token_accepted(self, client):
+        client.set_token("s3cret")
+        r = client.post(
+            "/api/webhooks/alertmanager",
+            json={"alerts": []},
+            headers={"Authorization": "Bearer s3cret"},
+        )
+        assert r.status_code == 200
+
+    def test_ingest_endpoint_also_protected(self, client):
+        client.set_token("s3cret")
+        r = client.post("/api/webhooks/ingest/otlp", json=[{"log": "hello"}])
+        assert r.status_code == 401
+        r = client.post(
+            "/api/webhooks/ingest/otlp",
+            json=[{"log": "hello"}],
+            headers={"Authorization": "Bearer s3cret"},
+        )
+        assert r.status_code == 200

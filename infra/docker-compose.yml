@@ -120,6 +120,12 @@ services:
       context: ../backend
       dockerfile: ../infra/dockerfiles/Dockerfile.api
     image: automend/api:latest
+    env_file:
+      # Optional: API keys and other settings from backend/.env, read at
+      # runtime so secrets never get baked into the images. The
+      # `environment:` entries below take precedence over this file.
+      - path: ../backend/.env
+        required: false
     ports:
       - "8000:8000"
     environment:
@@ -142,6 +148,12 @@ services:
       dockerfile: ../infra/dockerfiles/Dockerfile.worker
     image: automend/worker:latest
     command: ["python", "main_window_worker.py"]
+    env_file:
+      # Optional: API keys and other settings from backend/.env, read at
+      # runtime so secrets never get baked into the images. The
+      # `environment:` entries below take precedence over this file.
+      - path: ../backend/.env
+        required: false
     environment:
       AUTOMEND_POSTGRES_HOST: postgres
       AUTOMEND_REDIS_HOST: redis
@@ -159,6 +171,12 @@ services:
       dockerfile: ../infra/dockerfiles/Dockerfile.worker
     image: automend/worker:latest
     command: ["python", "main_correlation_worker.py"]
+    env_file:
+      # Optional: API keys and other settings from backend/.env, read at
+      # runtime so secrets never get baked into the images. The
+      # `environment:` entries below take precedence over this file.
+      - path: ../backend/.env
+        required: false
     environment:
       AUTOMEND_POSTGRES_HOST: postgres
       AUTOMEND_REDIS_HOST: redis
@@ -177,6 +195,12 @@ services:
       context: ../backend
       dockerfile: ../infra/dockerfiles/Dockerfile.temporal-worker
     image: automend/temporal-worker:latest
+    env_file:
+      # Optional: API keys and other settings from backend/.env, read at
+      # runtime so secrets never get baked into the images. The
+      # `environment:` entries below take precedence over this file.
+      - path: ../backend/.env
+        required: false
     environment:
       AUTOMEND_POSTGRES_HOST: postgres
       AUTOMEND_REDIS_HOST: redis
@@ -194,6 +218,12 @@ services:
       dockerfile: ../infra/dockerfiles/Dockerfile.worker
     image: automend/worker:latest
     command: ["python", "-m", "app.services.classifier_server"]
+    env_file:
+      # Optional: API keys and other settings from backend/.env, read at
+      # runtime so secrets never get baked into the images. The
+      # `environment:` entries below take precedence over this file.
+      - path: ../backend/.env
+        required: false
     ports:
       - "8001:8001"
     healthcheck:
